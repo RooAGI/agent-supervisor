@@ -109,9 +109,10 @@ impl Policy {
         let network = match network {
             "host" => NetworkMode::Host,
             "disabled" => NetworkMode::Disabled,
+            "loopback" => NetworkMode::Loopback,
             _ => {
                 return Err(PyValueError::new_err(
-                    "network must be 'host' or 'disabled'",
+                    "network must be 'host', 'disabled', or 'loopback'",
                 ))
             }
         };
@@ -1283,6 +1284,7 @@ fn platform_capabilities(py: Python<'_>) -> PyResult<Py<PyDict>> {
         "network_isolation_requires_filesystem",
         caps.network_isolation_requires_filesystem,
     )?;
+    result.set_item("loopback_network", caps.loopback_network)?;
     result.set_item("graceful_shutdown", caps.graceful_shutdown)?;
     result.set_item("process_group_cleanup", caps.process_group_cleanup)?;
     result.set_item("parent_death_cleanup", caps.parent_death_cleanup)?;

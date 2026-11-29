@@ -61,6 +61,7 @@ class ConfigurationTests(unittest.TestCase):
             "host_network",
             "network_isolation",
             "network_isolation_requires_filesystem",
+            "loopback_network",
             "graceful_shutdown",
             "process_group_cleanup",
             "parent_death_cleanup",

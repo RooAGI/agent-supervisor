@@ -29,6 +29,10 @@ pub struct PlatformCapabilities {
     /// Whether network isolation requires an explicit filesystem policy.
     /// Windows uses an AppContainer for both restrictions.
     pub network_isolation_requires_filesystem: bool,
+    /// Whether `NetworkMode::Loopback` (outbound connections limited to
+    /// this machine's loopback addresses) is supported: Linux with a
+    /// loopback-only network namespace, macOS with Seatbelt.
+    pub loopback_network: bool,
     pub graceful_shutdown: bool,
     pub process_group_cleanup: bool,
     pub parent_death_cleanup: bool,
@@ -59,6 +63,7 @@ pub const fn platform_capabilities() -> PlatformCapabilities {
         host_network: cfg!(unix) || cfg!(windows),
         network_isolation: cfg!(target_os = "linux") || cfg!(target_os = "macos") || cfg!(windows),
         network_isolation_requires_filesystem: cfg!(windows),
+        loopback_network: cfg!(target_os = "macos") || cfg!(target_os = "linux"),
         graceful_shutdown: cfg!(unix),
         process_group_cleanup: cfg!(unix) || cfg!(windows),
         parent_death_cleanup: cfg!(target_os = "linux") || cfg!(windows),
@@ -95,10 +100,41 @@ pub enum NetworkMode {
     Host,
     /// Deny IP network access while retaining local Unix IPC where supported.
     Disabled,
+    /// Allow a child to listen locally and to connect only to this machine's
+    /// loopback addresses (127.0.0.1 and ::1): it may run and reach a local
+    /// server, but cannot open connections to other hosts. Local Unix IPC is
+    /// retained. Linux runs the child in a network namespace of its own that
+    /// has only a loopback interface, so even a wildcard bind (0.0.0.0, ::)
+    /// is reachable from that namespace alone; it needs user namespaces and
+    /// refuses the command where the host forbids them. On macOS, Seatbelt
+    /// cannot tell a wildcard bind from a loopback one, so a child that
+    /// listens on every interface can accept connections from other hosts;
+    /// only outbound connections are limited to loopback. Supported where
+    /// `platform_capabilities().loopback_network` is true; elsewhere the
+    /// request is refused rather than widened or narrowed.
+    Loopback,
 }
 
 pub(crate) fn validate_network_mode(mode: NetworkMode) -> io::Result<()> {
-    let _ = mode;
+    if mode == NetworkMode::Loopback && !platform_capabilities().loopback_network {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "loopback-only networking is not supported on this platform",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if mode == NetworkMode::Loopback {
+        crate::network::loopback_namespace_available().map_err(|errno| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "loopback-only networking is not available on this host: it needs user and \
+                     network namespaces, which the host refused ({})",
+                    io::Error::from_raw_os_error(errno)
+                ),
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -328,4 +364,28 @@ pub enum LifecycleEvent {
         reason: TerminationReason,
     },
     ShutdownRequested,
+}
+
+#[cfg(test)]
+mod loopback_network_tests {
+    use super::*;
+
+    #[test]
+    fn loopback_mode_is_accepted_only_where_supported() {
+        let result = validate_network_mode(NetworkMode::Loopback);
+        // Linux may support the mode but refuse it on a host that forbids
+        // user namespaces; either way a refusal says it is unsupported.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(result.is_ok(), platform_capabilities().loopback_network);
+        }
+        if let Err(error) = result {
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+    }
+
+    #[test]
+    fn loopback_mode_round_trips_as_snake_case() {
+        let mode: NetworkMode = serde_json::from_str("\"loopback\"").unwrap();
+        assert_eq!(mode, NetworkMode::Loopback);
+    }
 }

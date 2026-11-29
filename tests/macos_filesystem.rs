@@ -2,7 +2,7 @@
 
 use agent_supervisor::{
     execute, EnvironmentPolicy, ExecutionRequest, FilesystemAccess, FilesystemGrant,
-    FilesystemPolicy,
+    FilesystemPolicy, NetworkMode,
 };
 use std::fs;
 use std::io::Write;
@@ -149,4 +149,47 @@ async fn seatbelt_preserves_host_network_loopback() {
     );
     assert!(received);
     assert_eq!(output.stdout, b"rooagi");
+}
+
+#[tokio::test]
+async fn seatbelt_loopback_mode_serves_and_reaches_localhost() {
+    let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+    // The child listens on loopback and reaches its own server: the shape of
+    // a worker previewing a development server it started.
+    let script = r#"/usr/bin/perl -MIO::Socket::INET -e '
+my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1, ReuseAddr => 1) or die "listen: $!";
+my $port = $server->sockport;
+if (fork() == 0) { my $conn = $server->accept; print $conn "rooagi"; close $conn; exit 0 }
+my $client = IO::Socket::INET->new(PeerAddr => "localhost", PeerPort => $port, Timeout => 3) or die "connect: $!";
+my $reply = <$client>; print $reply; wait;
+'"#;
+    let mut loopback = request(script, root);
+    loopback.policy.network = NetworkMode::Loopback;
+    let output = execute(&loopback, b"").await.expect("loopback execution");
+    assert!(
+        output.success,
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"rooagi");
+}
+
+#[tokio::test]
+async fn seatbelt_loopback_mode_denies_other_hosts() {
+    let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+    // A documentation address (TEST-NET-1): never loopback, so the sandbox
+    // must refuse the connect (EPERM) before any packet leaves.
+    let script = r#"/usr/bin/perl -MIO::Socket::INET -MErrno -e '
+my $client = IO::Socket::INET->new(PeerAddr => "192.0.2.1", PeerPort => 80, Timeout => 3);
+print $client ? "connected" : ($!{EPERM} || $!{EACCES}) ? "denied" : "error: $!";
+'"#;
+    let mut loopback = request(script, root);
+    loopback.policy.network = NetworkMode::Loopback;
+    let output = execute(&loopback, b"").await.expect("loopback execution");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "denied",
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -71,6 +71,7 @@ impl ProcessContainer {
         _group_id: Option<u32>,
         limits: &ResourceLimits,
         filesystem: Option<&FilesystemPolicy>,
+        network: crate::NetworkMode,
     ) {
         let _ = limits;
 
@@ -87,6 +88,10 @@ impl ProcessContainer {
 
         #[cfg(windows)]
         self.job.prepare_command(command);
+
+        // After the cgroup placement and before Landlock, which would refuse
+        // the namespace's /proc writes.
+        crate::network::prepare_namespace(command, network);
 
         if let Some(policy) = filesystem {
             crate::filesystem::prepare_command(command, policy);

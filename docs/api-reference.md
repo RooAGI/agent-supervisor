@@ -191,7 +191,7 @@ that child. No shell is inserted automatically.
 | `ExecutionRequest` | Low-level executable, arguments, working directory, and policy to execute. | `ExecutionRequest` | Built internally from `Command` and `Policy`. |
 | Environment policy | Starts with a cleared environment; explicitly released variables can be added. | `EnvironmentPolicy` | `Command(env=..., inherit_env=...)` |
 | Filesystem policy | No restriction requested when omitted. An explicit empty policy denies access; grants list permitted access under directory roots. | `FilesystemPolicy`, `FilesystemGrant`, `FilesystemAccess` | `Policy(filesystem=[(path, access)])` |
-| Network mode | `Host` shares host networking. `Disabled` requests denial of IP networking while retaining local Unix IPC where supported. | `NetworkMode::{Host, Disabled}` | `Policy(network="host" or "disabled")` |
+| Network mode | `Host` shares host networking. `Disabled` requests denial of IP networking while retaining local Unix IPC where supported. `Loopback` allows IP networking only on this machine's loopback interface (Linux and macOS; check `loopback_network`). | `NetworkMode::{Host, Disabled, Loopback}` | `Policy(network="host", "disabled", or "loopback")` |
 | Resource limits | Bound one-shot runtime and stdin/stdout/stderr bytes. Rust also supports optional memory, process-count, and CPU limits. | `ResourceLimits` fields in `Policy` | `Command.timeout`, `max_stdin_bytes`, `max_stdout_bytes`, `max_stderr_bytes` |
 | Enforcement requirement | Determines whether launch may continue when a requested native control is unavailable. | `EnforcementRequirement::{BestEffort, Required}` | `Policy(enforcement="best_effort" or "required")` |
 
