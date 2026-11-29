@@ -193,3 +193,25 @@ print $client ? "connected" : ($!{EPERM} || $!{EACCES}) ? "denied" : "error: $!"
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn seatbelt_lets_a_process_stop_its_own_children_only() {
+    let root = fs::canonicalize(std::env::temp_dir()).unwrap();
+    // A process that starts a helper must be able to stop it (a worker stopping
+    // its CLI); it still may not signal a process it did not start.
+    let output = execute(
+        &request(
+            "/bin/sleep 30 & child=$!; kill $child && echo child-stopped; kill -0 1 2>/dev/null && echo other-signalled || echo other-refused",
+            root,
+        ),
+        b"",
+    )
+    .await
+    .expect("signal execution");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "child-stopped\nother-refused",
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

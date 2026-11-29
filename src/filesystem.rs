@@ -190,6 +190,7 @@ fn macos_profile(policy: &FilesystemPolicy, network: crate::NetworkMode) -> io::
          (allow process-fork)\n\
          (allow process-exec)\n\
          (allow signal (target self))\n\
+         (allow signal (target children))\n\
          (allow sysctl-read)\n\
          (allow file-read-metadata)\n\
          (allow file-read* file-test-existence file-map-executable (subpath \"/System\"))\n\
