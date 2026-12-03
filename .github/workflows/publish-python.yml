@@ -1,10 +1,12 @@
 name: Release
 
-# Pushing a vMAJOR.MINOR.PATCH tag releases that version: the wheels are built
-# and tested, published to PyPI, and then a GitHub Release is created from
-# docs/releases/MAJOR.MINOR.PATCH.md. A release created here by GITHUB_TOKEN
-# triggers no other workflow, so publishing happens in this run. A Release
-# published by hand, or a manual run for an existing tag, does the same steps.
+# Pushing a vMAJOR.MINOR.PATCH tag releases that version: its release notes and
+# documentation are checked, the wheels are built and tested and published to
+# PyPI, a GitHub Release is created from docs/releases/MAJOR.MINOR.PATCH.md,
+# and the documentation site is deployed for the tag. A release created here by
+# GITHUB_TOKEN triggers no other workflow, so publishing happens in this run;
+# the docs deploy is started explicitly. A Release published by hand, or a
+# manual run for an existing tag, does the same steps.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -24,8 +26,9 @@ env:
   RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name || github.ref_name }}
 
 jobs:
-  # Refuse a tag without release notes before anything is built or published.
-  notes:
+  # Refuse a tag without release notes, or whose documentation does not build,
+  # before anything is built or published.
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,9 +46,16 @@ jobs:
             echo "docs/releases/$version.md is missing; add release notes before tagging" >&2
             exit 1
           }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Build the documentation
+        run: |
+          pip install mkdocs-material
+          mkdocs build --strict
 
   build:
-    needs: notes
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -148,3 +158,16 @@ jobs:
           gh release create "$RELEASE_TAG" --verify-tag \
             --title "Agent Supervisor $version" \
             --notes-file "docs/releases/$version.md"
+
+  # The github-pages environment deploys from main only, so the docs workflow
+  # runs on main and builds the documentation of this tag.
+  docs:
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Deploy the documentation for this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f ref="$RELEASE_TAG"
