@@ -1684,8 +1684,9 @@ fn spawn_internal(
         crate::filesystem::validate_policy(policy)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
-    crate::policy::validate_network_mode(request.policy.network)
-        .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
+    crate::policy::validate_network_mode(request.policy.network).map_err(|error| {
+        SandboxError::network_unavailable(error).with_executable(identity.clone())
+    })?;
     #[cfg(windows)]
     validate_windows_network_policy(request, &identity)?;
     #[cfg(windows)]
@@ -1709,8 +1710,8 @@ fn spawn_internal(
     if let Some(policy) = &request.policy.filesystem {
         crate::filesystem::wrap_command(&mut command, policy, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
-    } else if request.policy.network == crate::NetworkMode::Disabled {
-        crate::filesystem::wrap_network_command(&mut command)
+    } else if request.policy.network != crate::NetworkMode::Host {
+        crate::filesystem::wrap_network_command(&mut command, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
     command
@@ -1734,6 +1735,7 @@ fn spawn_internal(
         None,
         &request.policy.limits,
         request.policy.filesystem.as_ref(),
+        request.policy.network,
     );
     crate::network::prepare_command(&mut command, request.policy.network)
         .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
@@ -1869,8 +1871,9 @@ pub(crate) fn spawn_group_child(
         crate::filesystem::validate_policy(policy)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
-    crate::policy::validate_network_mode(request.policy.network)
-        .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
+    crate::policy::validate_network_mode(request.policy.network).map_err(|error| {
+        SandboxError::network_unavailable(error).with_executable(identity.clone())
+    })?;
     #[cfg(windows)]
     validate_windows_network_policy(request, &identity)?;
     #[cfg(windows)]
@@ -1897,8 +1900,8 @@ pub(crate) fn spawn_group_child(
     if let Some(policy) = &request.policy.filesystem {
         crate::filesystem::wrap_command(&mut command, policy, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
-    } else if request.policy.network == crate::NetworkMode::Disabled {
-        crate::filesystem::wrap_network_command(&mut command)
+    } else if request.policy.network != crate::NetworkMode::Host {
+        crate::filesystem::wrap_network_command(&mut command, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
     command
@@ -1911,6 +1914,7 @@ pub(crate) fn spawn_group_child(
         group_id,
         &request.policy.limits,
         request.policy.filesystem.as_ref(),
+        request.policy.network,
     );
     crate::network::prepare_command(&mut command, request.policy.network)
         .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
@@ -2067,8 +2071,9 @@ async fn execute_internal(
         crate::filesystem::validate_policy(policy)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
-    crate::policy::validate_network_mode(request.policy.network)
-        .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
+    crate::policy::validate_network_mode(request.policy.network).map_err(|error| {
+        SandboxError::network_unavailable(error).with_executable(identity.clone())
+    })?;
     #[cfg(windows)]
     validate_windows_network_policy(request, &identity)?;
     #[cfg(windows)]
@@ -2086,8 +2091,8 @@ async fn execute_internal(
     if let Some(policy) = &request.policy.filesystem {
         crate::filesystem::wrap_command(&mut command, policy, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
-    } else if request.policy.network == crate::NetworkMode::Disabled {
-        crate::filesystem::wrap_network_command(&mut command)
+    } else if request.policy.network != crate::NetworkMode::Host {
+        crate::filesystem::wrap_network_command(&mut command, request.policy.network)
             .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
     }
     command
@@ -2111,6 +2116,7 @@ async fn execute_internal(
         None,
         &request.policy.limits,
         request.policy.filesystem.as_ref(),
+        request.policy.network,
     );
     crate::network::prepare_command(&mut command, request.policy.network)
         .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
@@ -2267,8 +2273,7 @@ fn validate_windows_network_policy(
     request: &ExecutionRequest,
     identity: &ExecutableIdentity,
 ) -> Result<(), SandboxError> {
-    if request.policy.network == crate::NetworkMode::Disabled && request.policy.filesystem.is_none()
-    {
+    if request.policy.network != crate::NetworkMode::Host && request.policy.filesystem.is_none() {
         return Err(SandboxError::spawn(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "Windows network isolation requires a filesystem policy",

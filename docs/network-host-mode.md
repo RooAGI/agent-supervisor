@@ -29,6 +29,27 @@ where supported. On Windows it requires a filesystem policy because the native
 AppContainer boundary supplies both filesystem and network isolation. Callers
 can inspect `platform_capabilities().network_isolation` before requiring it.
 
+`NetworkMode::Loopback` lets the child listen locally and connect only to
+`127.0.0.1` and `::1`, so it can run a local development server and reach it,
+while connections to every other host are denied. Local Unix IPC is kept.
+
+- Linux runs the child in a network namespace of its own, inside a user
+  namespace that maps the caller's uid and gid, with only its loopback
+  interface up. No other host exists for the child, so even a server bound to
+  `0.0.0.0` is reachable from that namespace alone, and its loopback is not
+  the host's: it cannot reach servers on the host's `127.0.0.1` either. It
+  needs user namespaces; a host that forbids them (some container runtimes,
+  `kernel.apparmor_restrict_unprivileged_userns`) refuses the command with a
+  "loopback-only networking" error instead of running it with more network.
+- macOS uses Seatbelt `localhost` address rules, which have one limit:
+  Seatbelt cannot tell a wildcard bind (`0.0.0.0`, `::`) from a loopback one,
+  so a server the child starts on every interface accepts connections from
+  other hosts on the network. Outbound connections stay limited to loopback.
+- Windows does not support the mode yet and refuses the request instead of
+  widening it to `Host` or narrowing it to `Disabled`.
+
+Check `platform_capabilities().loopback_network` first.
+
 ## Verification
 
 The integration suite verifies host loopback through filesystem containment on

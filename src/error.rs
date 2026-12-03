@@ -285,6 +285,16 @@ impl SandboxError {
         )
     }
 
+    /// The requested network mode cannot be enforced here: its reason is the
+    /// message, so a client can see why and choose another mode.
+    pub fn network_unavailable(source: std::io::Error) -> Self {
+        Self::with_source(
+            SandboxErrorCode::Unsupported,
+            SandboxPhase::Validate,
+            source.to_string(),
+            source,
+        )
+    }
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(
             SandboxErrorCode::Unsupported,

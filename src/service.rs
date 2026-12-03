@@ -450,10 +450,11 @@ impl SupervisorService {
                     .await
                     .map_err(io::Error::other)?
                     .map_err(io::Error::other)?;
-            let coordinator = CoordinatorHandle::spawn_persistent(
+            let coordinator = CoordinatorHandle::spawn_persistent_with_outbox(
                 self.manager_id.clone(),
                 store,
                 recovery.clone(),
+                self.flowboard_mcp.is_some(),
             );
             coordinator.wait_ready().await.map_err(|error| {
                 io::Error::other(format!(
@@ -4709,7 +4710,10 @@ print(json.dumps({
             vec!["-u".into(), "-c".into(), worker.into()],
             None,
             BTreeMap::new(),
-        );
+        )
+        // A sink that never acknowledges keeps the cancellations queued for
+        // Flowboard, where this test looks for them.
+        .with_flowboard_mcp("/usr/bin/false", Vec::new(), BTreeMap::new());
         let coordinator_service = service.clone();
         let server_socket = socket.clone();
         let server_ready = ready.clone();

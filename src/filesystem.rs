@@ -166,16 +166,18 @@ pub(crate) fn wrap_command(
 /// that removes IP networking; the default-deny filesystem is intentional for
 /// this restrictive mode.
 #[cfg(target_os = "macos")]
-pub(crate) fn wrap_network_command(command: &mut Command) -> io::Result<()> {
-    wrap_command(
-        command,
-        &FilesystemPolicy::deny_all(),
-        crate::NetworkMode::Disabled,
-    )
+pub(crate) fn wrap_network_command(
+    command: &mut Command,
+    network: crate::NetworkMode,
+) -> io::Result<()> {
+    wrap_command(command, &FilesystemPolicy::deny_all(), network)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn wrap_network_command(_command: &mut Command) -> io::Result<()> {
+pub(crate) fn wrap_network_command(
+    _command: &mut Command,
+    _network: crate::NetworkMode,
+) -> io::Result<()> {
     Ok(())
 }
 
@@ -188,6 +190,7 @@ fn macos_profile(policy: &FilesystemPolicy, network: crate::NetworkMode) -> io::
          (allow process-fork)\n\
          (allow process-exec)\n\
          (allow signal (target self))\n\
+         (allow signal (target children))\n\
          (allow sysctl-read)\n\
          (allow file-read-metadata)\n\
          (allow file-read* file-test-existence file-map-executable (subpath \"/System\"))\n\
@@ -198,13 +201,7 @@ fn macos_profile(policy: &FilesystemPolicy, network: crate::NetworkMode) -> io::
          (allow file-read* file-test-existence (subpath \"/private/var/db\"))\n\
          ",
     );
-    if network == crate::NetworkMode::Host {
-        profile.push_str("(allow network-outbound)\n(allow network-inbound)\n");
-    } else {
-        profile.push_str(
-            "(allow network-outbound (remote unix))\n(allow network-inbound (local unix))\n",
-        );
-    }
+    profile.push_str(macos_network_rules(network));
 
     for grant in &policy.grants {
         let root = macos_profile_path(&grant.root)?;
@@ -227,6 +224,30 @@ fn macos_profile(policy: &FilesystemPolicy, network: crate::NetworkMode) -> io::
         }
     }
     Ok(profile)
+}
+
+/// The Seatbelt network rules for a mode. Unix IPC is kept in every mode.
+/// For `Loopback`, the `remote ip "localhost:*"` filter limits outbound
+/// connections to 127.0.0.1 and ::1. Listening is gated by `network-inbound`
+/// (not `network-bind`) on the socket's local address, and Seatbelt's
+/// `localhost` filter also matches a wildcard bind (0.0.0.0, ::); no rule
+/// tells them apart, so a child listening on every interface can accept
+/// connections from other hosts.
+#[cfg(target_os = "macos")]
+fn macos_network_rules(network: crate::NetworkMode) -> &'static str {
+    match network {
+        crate::NetworkMode::Host => "(allow network-outbound)\n(allow network-inbound)\n",
+        crate::NetworkMode::Disabled => {
+            "(allow network-outbound (remote unix))\n(allow network-inbound (local unix))\n"
+        }
+        crate::NetworkMode::Loopback => {
+            "(allow network-outbound (remote unix))\n\
+             (allow network-inbound (local unix))\n\
+             (allow network-bind (local ip \"localhost:*\"))\n\
+             (allow network-inbound (local ip \"localhost:*\"))\n\
+             (allow network-outbound (remote ip \"localhost:*\"))\n"
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

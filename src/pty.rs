@@ -51,9 +51,9 @@ impl PtySession {
         dimensions: PtyDimensions,
     ) -> Result<Self, SandboxError> {
         crate::policy::validate_network_mode(request.policy.network)
-            .map_err(SandboxError::spawn)?;
+            .map_err(SandboxError::network_unavailable)?;
         let identity = validate_request(request, &[])?;
-        if request.policy.network == crate::NetworkMode::Disabled {
+        if request.policy.network != crate::NetworkMode::Host {
             return Err(SandboxError::spawn(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "network isolation is not supported for PTY sessions",

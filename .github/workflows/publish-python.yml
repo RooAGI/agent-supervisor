@@ -1,6 +1,15 @@
-name: Publish Python package
+name: Release
 
+# Pushing a vMAJOR.MINOR.PATCH tag releases that version: its release notes and
+# documentation are checked, the wheels are built and tested and published to
+# PyPI, a GitHub Release is created from docs/releases/MAJOR.MINOR.PATCH.md,
+# and the documentation site is deployed for the tag. A release created here by
+# GITHUB_TOKEN triggers no other workflow, so publishing happens in this run;
+# the docs deploy is started explicitly. A Release published by hand, or a
+# manual run for an existing tag, does the same steps.
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   release:
     types: [published]
   workflow_dispatch:
@@ -13,8 +22,40 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name || github.ref_name }}
+
 jobs:
+  # Refuse a tag without release notes, or whose documentation does not build,
+  # before anything is built or published.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - name: Check the release notes for this tag
+        shell: bash
+        run: |
+          version="${RELEASE_TAG#v}"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release tag must be vMAJOR.MINOR.PATCH, got $RELEASE_TAG" >&2
+            exit 1
+          fi
+          test -s "docs/releases/$version.md" || {
+            echo "docs/releases/$version.md is missing; add release notes before tagging" >&2
+            exit 1
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Build the documentation
+        run: |
+          pip install mkdocs-material
+          mkdocs build --strict
+
   build:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -23,14 +64,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
+          ref: ${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.9'
       - name: Align package metadata with the release tag
-        env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.release.tag_name }}
         shell: bash
         run: |
           python - <<'PY'
@@ -92,3 +131,43 @@ jobs:
           merge-multiple: true
       - name: Publish distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # A rerun, or a Release published for an already published tag,
+          # skips files PyPI already has instead of failing.
+          skip-existing: true
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="${RELEASE_TAG#v}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $RELEASE_TAG already exists"
+            exit 0
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag \
+            --title "Agent Supervisor $version" \
+            --notes-file "docs/releases/$version.md"
+
+  # The github-pages environment deploys from main only, so the docs workflow
+  # runs on main and builds the documentation of this tag.
+  docs:
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Deploy the documentation for this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f ref="$RELEASE_TAG"
