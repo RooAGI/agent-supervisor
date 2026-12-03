@@ -383,7 +383,7 @@ pub(crate) struct CoordinatorHandle {
 
 impl CoordinatorHandle {
     pub(crate) fn spawn(manager_id: impl Into<String>) -> Self {
-        Self::spawn_inner(manager_id.into(), None, None)
+        Self::spawn_inner(manager_id.into(), None, None, true)
     }
 
     pub(crate) fn spawn_persistent(
@@ -391,13 +391,31 @@ impl CoordinatorHandle {
         store: CoordinatorStore,
         recovered: RecoveryState,
     ) -> Self {
-        Self::spawn_inner(manager_id.into(), Some(store), Some(recovered))
+        Self::spawn_persistent_with_outbox(manager_id, store, recovered, true)
+    }
+
+    /// Start a persistent coordinator. `flowboard_outbox` says whether this
+    /// service drains FlowRun events to Flowboard; without a sink they could
+    /// never be delivered, so none are kept.
+    pub(crate) fn spawn_persistent_with_outbox(
+        manager_id: impl Into<String>,
+        store: CoordinatorStore,
+        recovered: RecoveryState,
+        flowboard_outbox: bool,
+    ) -> Self {
+        Self::spawn_inner(
+            manager_id.into(),
+            Some(store),
+            Some(recovered),
+            flowboard_outbox,
+        )
     }
 
     fn spawn_inner(
         manager_id: String,
         store: Option<CoordinatorStore>,
         recovered: Option<RecoveryState>,
+        flowboard_outbox: bool,
     ) -> Self {
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshot) = watch::channel(CoordinatorSnapshot {
@@ -413,6 +431,7 @@ impl CoordinatorHandle {
             events.clone(),
             store.map(|store| Arc::new(Mutex::new(store))),
             recovered,
+            flowboard_outbox,
         );
         tokio::spawn(actor.run(receiver, startup_tx));
         Self {
@@ -1551,6 +1570,8 @@ struct CoordinatorActor {
     store: Option<Arc<Mutex<CoordinatorStore>>>,
     recovery: Option<CoordinatorRecoveryInfo>,
     persistence_failed: bool,
+    /// Whether a Flowboard sink drains FlowRun outboxes in this service.
+    flowboard_outbox: bool,
     active_request_id: String,
     active_command: Value,
     snapshot_tx: watch::Sender<CoordinatorSnapshot>,
@@ -1564,6 +1585,7 @@ impl CoordinatorActor {
         event_tx: broadcast::Sender<CoordinatorEvent>,
         store: Option<Arc<Mutex<CoordinatorStore>>>,
         recovered: Option<RecoveryState>,
+        flowboard_outbox: bool,
     ) -> Self {
         let mut actor = Self {
             manager_id,
@@ -1585,6 +1607,7 @@ impl CoordinatorActor {
             store,
             recovery: None,
             persistence_failed: false,
+            flowboard_outbox,
             active_request_id: String::new(),
             active_command: Value::Null,
             snapshot_tx,
@@ -1727,6 +1750,7 @@ impl CoordinatorActor {
                 let old_fence = flow.coordinator_fence;
                 let _ = flow.claim(self.manager_id.clone(), old_fence);
             }
+            self.drop_undeliverable_outbox(&flow_id);
         }
         let interrupted = self.approvals.values().cloned().collect::<Vec<_>>();
         for approval in interrupted {
@@ -2552,11 +2576,24 @@ impl CoordinatorActor {
         }
     }
 
+    /// Without a Flowboard sink nothing ever acknowledges outbox events, so a
+    /// kept outbox only grows until the FlowRun no longer fits the journal.
+    fn drop_undeliverable_outbox(&mut self, flow_id: &str) {
+        if self.flowboard_outbox {
+            return;
+        }
+        if let Some(flow) = self.flow_runs.get_mut(flow_id) {
+            flow.outbox.clear();
+            flow.pending_sync = false;
+        }
+    }
+
     async fn persist_flowrun_change(
         &mut self,
         flow_id: &str,
         action: &str,
     ) -> Result<FlowRunWorkflowState, CoordinatorError> {
+        self.drop_undeliverable_outbox(flow_id);
         let state = self
             .flow_runs
             .get(flow_id)
@@ -4994,6 +5031,93 @@ mod persistence_tests {
         let kept = &snapshot.attempts[0].process_ids;
         assert_eq!(kept.len(), MAX_RETAINED_EXITED_PROCESSES + 1);
         assert!(kept.contains(&live));
+    }
+
+    /// Claim the FlowRun `times` times, each claim queueing a
+    /// coordinator_claimed event; returns the last state.
+    async fn claim_repeatedly(
+        handle: &CoordinatorHandle,
+        times: usize,
+    ) -> Result<FlowRunWorkflowState, CoordinatorError> {
+        claim_repeatedly_from(handle, 0, times).await
+    }
+
+    #[tokio::test]
+    async fn without_a_flowboard_sink_a_flowrun_keeps_no_outbox_and_stays_persistable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let journal = dir.path().join("coordinator-v1.jsonl");
+        let (store, recovered) = CoordinatorStore::open(&journal).expect("open store");
+        let handle =
+            CoordinatorHandle::spawn_persistent_with_outbox("no-sink", store, recovered, false);
+        handle.wait_ready().await.expect("ready");
+        handle
+            .register_flowrun_with_id("register-flow".into(), projection(), "coordinator-a".into())
+            .await
+            .expect("register flow");
+
+        // Enough changes that their events would exceed the journal's result
+        // bound if they were kept for a sink that does not exist.
+        let flow = claim_repeatedly(&handle, 400)
+            .await
+            .expect("every change persists");
+        assert!(flow.outbox.is_empty(), "nothing can deliver these events");
+        assert!(!flow.pending_sync);
+    }
+
+    #[tokio::test]
+    async fn a_restart_without_a_flowboard_sink_drops_an_outbox_left_by_an_earlier_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let journal = dir.path().join("coordinator-v1.jsonl");
+        let (store, recovered) = CoordinatorStore::open(&journal).expect("open store");
+        let handle = CoordinatorHandle::spawn_persistent("with-sink", store, recovered);
+        handle.wait_ready().await.expect("ready");
+        handle
+            .register_flowrun_with_id("register-flow".into(), projection(), "coordinator-a".into())
+            .await
+            .expect("register flow");
+        // An outbox close to the journal's result bound, as a sink that never
+        // drained it would leave behind.
+        let flow = claim_repeatedly(&handle, 90).await.expect("claims persist");
+        assert!(flow.outbox.len() >= 90);
+        drop(handle);
+        tokio::task::yield_now().await;
+
+        let (store, recovered) = CoordinatorStore::open(&journal).expect("reopen store");
+        let restored =
+            CoordinatorHandle::spawn_persistent_with_outbox("no-sink", store, recovered, false);
+        restored
+            .wait_ready()
+            .await
+            .expect("recovery persists without the undeliverable outbox");
+        let flow = restored
+            .snapshot()
+            .flow_runs
+            .into_iter()
+            .find(|flow| flow.flow_id == "flow-persist")
+            .expect("restored flowrun");
+        assert!(flow.outbox.is_empty());
+        assert!(!flow.pending_sync);
+    }
+
+    async fn claim_repeatedly_from(
+        handle: &CoordinatorHandle,
+        mut fence: u64,
+        times: usize,
+    ) -> Result<FlowRunWorkflowState, CoordinatorError> {
+        let mut last = None;
+        for index in 0..times {
+            let flow = handle
+                .claim_flowrun_with_id(
+                    format!("reclaim-{index}"),
+                    "flow-persist".into(),
+                    "coordinator-a".into(),
+                    fence,
+                )
+                .await?;
+            fence = flow.coordinator_fence;
+            last = Some(flow);
+        }
+        Ok(last.expect("at least one claim"))
     }
 
     #[tokio::test]
