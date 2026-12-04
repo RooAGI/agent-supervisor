@@ -2,7 +2,8 @@ name: Release
 
 # Pushing a vMAJOR.MINOR.PATCH tag releases that version: its release notes and
 # documentation are checked, the wheels are built and tested and published to
-# PyPI, a GitHub Release is created from docs/releases/MAJOR.MINOR.PATCH.md,
+# PyPI, the Node.js package and its prebuilt platform bindings are published to
+# npm, a GitHub Release is created from docs/releases/MAJOR.MINOR.PATCH.md,
 # and the documentation site is deployed for the tag. A release created here by
 # GITHUB_TOKEN triggers no other workflow, so publishing happens in this run;
 # the docs deploy is started explicitly. A Release published by hand, or a
@@ -46,6 +47,18 @@ jobs:
             echo "docs/releases/$version.md is missing; add release notes before tagging" >&2
             exit 1
           }
+      - name: Check the Node.js package version
+        shell: bash
+        run: |
+          node -e '
+            const p = require("./clients/node/package.json")
+            const want = process.env.RELEASE_TAG.slice(1)
+            const pins = Object.entries(p.optionalDependencies ?? {})
+            const bad = [["version", p.version], ...pins].filter(([, v]) => v !== want)
+            if (!pins.length || bad.length) {
+              console.error(`clients/node/package.json must be ${want} with pinned platform packages; run node clients/node/scripts/platform-packages.mjs pin`, bad)
+              process.exit(1)
+            }'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -136,8 +149,99 @@ jobs:
           # skips files PyPI already has instead of failing.
           skip-existing: true
 
+  # Each platform's binding is built on its own runner and published as
+  # @rooagi/agent-supervisor-<platform>; the main package lists them as
+  # optional dependencies, so npm installs only the matching one. Linux builds
+  # on the oldest supported Ubuntu to keep the glibc requirement low.
+  node-build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x64-gnu }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64-gnu }
+          - { os: macos-15-intel, platform: darwin-x64 }
+          - { os: macos-latest, platform: darwin-arm64 }
+          - { os: windows-latest, platform: win32-x64-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the native binding
+        working-directory: clients/node
+        run: node build-native.mjs
+      - name: Check the binding is for this platform and runs a command
+        working-directory: clients/node
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          node --input-type=module -e '
+            import { platformKey } from "./native.mjs"
+            import { Command, Policy, run } from "./index.mjs"
+            if (platformKey() !== process.env.PLATFORM) throw new Error(`built on ${platformKey()}, expected ${process.env.PLATFORM}`)
+            const result = await run(new Command([process.execPath, "-e", "console.log(42)"]), { policy: new Policy() })
+            if (result.stdout.toString().trim() !== "42") throw new Error(`unexpected result ${JSON.stringify(result)}`)
+            console.log(`${process.env.PLATFORM} binding works`)'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-binding-${{ matrix.platform }}
+          path: clients/node/native/agent_supervisor_node_native.node
+          if-no-files-found: error
+
+  npm-publish:
+    needs: node-build
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@rooagi/agent-supervisor
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-binding-*
+          path: bindings
+      - name: Stage the platform packages
+        shell: bash
+        run: |
+          for dir in bindings/node-binding-*; do mv "$dir" "bindings/${dir#bindings/node-binding-}"; done
+          node clients/node/scripts/platform-packages.mjs stage bindings npm-packages
+      - name: Publish the platform packages, then the main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.AGENTSUPERVISOR_TOKEN }}
+        shell: bash
+        run: |
+          # A rerun skips versions npm already has instead of failing.
+          publish() {
+            local name version
+            name=$(node -p "require('./$1/package.json').name")
+            version=$(node -p "require('./$1/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+              return
+            fi
+            (cd "$1" && npm publish --access public --provenance --ignore-scripts)
+          }
+          for dir in npm-packages/*; do publish "$dir"; done
+          publish clients/node
+
   github-release:
-    needs: publish
+    needs: [publish, npm-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
