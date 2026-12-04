@@ -402,6 +402,18 @@ class SupervisorServiceClient:
         })
         return _flow_run(response)
 
+    async def abandon_flow_run(self, *, flow_id: str, reason: str, fence: int) -> dict[str, Any]:
+        """Closes a claimed FlowRun without finishing its tasks; `reason` is recorded on it."""
+        self._require("control", "abandon FlowRuns")
+        if not flow_id or not reason.strip():
+            raise ValueError("flow_id and reason are required")
+        if not isinstance(fence, int) or fence < 0:
+            raise ValueError("fence must be a non-negative integer")
+        response = await self._request({
+            "type": "abandonFlowRun", "flowId": flow_id, "reason": reason, "fence": fence,
+        })
+        return _flow_run(response)
+
     async def update_flow_invocations(
         self, flow_id: str, invocations: dict[str, Any], fence: int
     ) -> int:

@@ -65,6 +65,8 @@ export interface ServiceFlowTaskRecord {
 export interface ServiceFlowRunRecord {
   flowId: string; boardId: string; coordinatorId: string; coordinatorFence: number
   flowRevision: number; currentStage: string | null; stageTransitions: Record<string, string[]>; waitingReason: string | null; completed: boolean; maxAttempts: number; sourceCursor: number
+  /** Set when the FlowRun was abandoned rather than completed. */
+  abandonedReason?: string
   tasks: Record<string, ServiceFlowTaskRecord>; pendingSync: boolean; syncError: string | null
 }
 export interface ServiceFlowTaskProjection {
@@ -147,6 +149,8 @@ export class SupervisorClient extends EventEmitter {
   claimFlowRun(options: { flowId: string; coordinatorId?: string; expectedFence: number }): Promise<ServiceFlowRunRecord>
   advanceFlowStage(options: { flowId: string; expectedStage: string; nextStage: string; expectedFlowRevision: number; fence: number }): Promise<ServiceFlowRunRecord>
   completeFlowRun(options: { flowId: string; expectedStage: string; expectedFlowRevision: number; evidence: unknown; fence: number }): Promise<ServiceFlowRunRecord>
+  /** Closes a claimed FlowRun without finishing its tasks; `reason` is recorded on it. */
+  abandonFlowRun(options: { flowId: string; reason: string; fence: number }): Promise<ServiceFlowRunRecord>
   listPendingApprovals(): Promise<ServiceApprovalRequestRecord[]>
   waitApproval(options: { attemptId: string; generation: number; approvalRequestId: string }): Promise<ServiceApprovalRequestRecord>
   resolveApproval(options: { attemptId: string; generation: number; approvalRequestId: string; resolutionId: string; decision: 'approved' | 'denied'; grant?: 'once' | 'session'; fence: number }): Promise<ServiceApprovalRequestRecord>

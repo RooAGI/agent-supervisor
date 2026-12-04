@@ -1334,6 +1334,44 @@ impl SupervisorService {
                     };
                     let _ = out_tx.send(response).await;
                 }
+                "abandonFlowRun" => {
+                    let flow_id = request.get("flowId").and_then(Value::as_str).unwrap_or("");
+                    let fence = request
+                        .get("fence")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(u64::MAX);
+                    let reason = request
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if reason.is_empty() || reason.len() > 1024 {
+                        let _ = out_tx.send(json!({"type":"error","requestId":request_id,"code":"invalid_abandon_reason","message":"abandoning a FlowRun requires a reason of at most 1 KiB"})).await;
+                        continue;
+                    }
+                    let Some(command_id) =
+                        coordinator_request_id(&request_id, role, action, Some(flow_id))
+                    else {
+                        let _ = out_tx.send(json!({"type":"error","requestId":request_id,"code":"invalid_request_id","message":"coordinator mutations require a requestId of at most 128 bytes"})).await;
+                        continue;
+                    };
+                    let response = match self
+                        .coordinator()
+                        .abandon_flowrun_with_id(
+                            command_id,
+                            flow_id.to_owned(),
+                            reason.to_owned(),
+                            fence,
+                        )
+                        .await
+                    {
+                        Ok(flow) => {
+                            json!({"type":"flowRunAbandoned","requestId":request_id,"flowRun":flow})
+                        }
+                        Err(error) => coordinator_error(request_id, error),
+                    };
+                    let _ = out_tx.send(response).await;
+                }
                 "requestWorkerApproval" => {
                     let attempt_id = request
                         .get("attemptId")
@@ -2621,6 +2659,7 @@ fn role_allows(role: ClientRole, action: &str) -> bool {
                 | "claimFlowRun"
                 | "advanceFlowStage"
                 | "completeFlowRun"
+                | "abandonFlowRun"
                 | "requestWorkerApproval"
                 | "listPendingApprovals"
                 | "waitApproval"
@@ -6295,6 +6334,104 @@ for line in sys.stdin:
             .is_empty());
     }
 
+    // Found live 2026-12-03: FlowRuns whose owner had moved on stayed open with
+    // waiting and blocked tasks, and nothing could close them. A control client
+    // that claims one can now abandon it, with a reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_control_client_abandons_a_flowrun_it_claimed() {
+        let service = SupervisorService::new(
+            Arc::new(Supervisor::new()),
+            "v".repeat(32),
+            "c".repeat(32),
+            "t".repeat(32),
+        )
+        .unwrap();
+        let (mut reader, mut writer) = connect(&service, "control", &"c".repeat(32)).await;
+        async fn exchange(
+            reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+            writer: &mut tokio::net::unix::OwnedWriteHalf,
+            request: Value,
+        ) -> Value {
+            write_json(writer, &request).await.unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        let response = exchange(
+            &mut reader,
+            &mut writer,
+            json!({
+                "type":"registerFlowRun","requestId":"register-abandon",
+                "coordinatorId":"old-coordinator",
+                "projection":{
+                    "flowId":"flow-abandon","boardId":"board","flowRevision":0,
+                    "tasks":[{
+                        "taskId":"stuck","postId":"post","title":"blocked task",
+                        "dependencies":[],"assignee":null,"state":"blocked",
+                        "waitingReason":null,"attemptId":null,"generation":null,"lastSourceCursor":0
+                    }]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["type"], "flowRunRegistered");
+        let response = exchange(
+            &mut reader,
+            &mut writer,
+            json!({
+                "type":"claimFlowRun","requestId":"claim-abandon",
+                "flowId":"flow-abandon","coordinatorId":"desktop","expectedFence":0
+            }),
+        )
+        .await;
+        let claimed = response;
+        assert_eq!(claimed["type"], "flowRunClaimed");
+        let fence = claimed["flowRun"]["coordinatorFence"].as_u64().unwrap();
+
+        let response = exchange(
+            &mut reader,
+            &mut writer,
+            json!({
+                "type":"abandonFlowRun","requestId":"abandon-stale",
+                "flowId":"flow-abandon","reason":"owner moved on","fence":fence - 1
+            }),
+        )
+        .await;
+        assert_eq!(response["type"], "error", "a stale fence is refused");
+        let response = exchange(
+            &mut reader,
+            &mut writer,
+            json!({
+                "type":"abandonFlowRun","requestId":"abandon-no-reason",
+                "flowId":"flow-abandon","reason":"  ","fence":fence
+            }),
+        )
+        .await;
+        assert_eq!(response["code"], "invalid_abandon_reason");
+
+        let response = exchange(
+            &mut reader,
+            &mut writer,
+            json!({
+                "type":"abandonFlowRun","requestId":"abandon",
+                "flowId":"flow-abandon","reason":"owner moved on","fence":fence
+            }),
+        )
+        .await;
+        let abandoned = response;
+        assert_eq!(abandoned["type"], "flowRunAbandoned", "{abandoned}");
+        assert_eq!(abandoned["flowRun"]["completed"], true);
+        assert_eq!(abandoned["flowRun"]["abandonedReason"], "owner moved on");
+        assert_eq!(
+            abandoned["flowRun"]["tasks"]["stuck"]["state"],
+            claimed["flowRun"]["tasks"]["stuck"]["state"],
+            "the task keeps its state as a record"
+        );
+        let snapshot = service.coordinator().snapshot();
+        assert!(snapshot.flow_runs[0].completed);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn flowboard_mcp_requires_persistent_state_before_binding_socket() {
@@ -6331,6 +6468,9 @@ for line in sys.stdin:
         assert!(!role_allows(ClientRole::Reporter, "setActivityStatus"));
         assert!(!role_allows(ClientRole::View, "setActivityTimeout"));
         assert!(role_allows(ClientRole::Control, "cancelFlowTask"));
+        assert!(role_allows(ClientRole::Control, "abandonFlowRun"));
+        assert!(!role_allows(ClientRole::View, "abandonFlowRun"));
+        assert!(!role_allows(ClientRole::Tui, "abandonFlowRun"));
         assert!(!role_allows(ClientRole::View, "cancelFlowTask"));
         assert!(!role_allows(ClientRole::Tui, "cancelFlowTask"));
         assert!(!role_allows(ClientRole::Control, "futureUnknownMutation"));
