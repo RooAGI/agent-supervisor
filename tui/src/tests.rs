@@ -440,6 +440,56 @@ fn snapshot_options_need_a_source_and_valid_size_and_format() {
     );
 }
 
+// A host can add the tool calls it recorded to a saved state; each is a line
+// under its attempt, never a process row.
+#[test]
+fn a_saved_states_tool_calls_appear_under_their_attempt() {
+    let directory = std::env::temp_dir().join(format!("tui-tool-calls-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("state.json");
+    let base = work_view();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "processes": [serde_json::to_value(&base.processes[0]).unwrap()],
+            "runs": [serde_json::to_value(&base.runs[0]).unwrap()],
+            "activities": [serde_json::to_value(&base.activities[0]).unwrap()],
+            "attempts": [serde_json::to_value(&base.attempts[0]).unwrap()],
+            "toolCalls": [
+                {"attemptId": "attempt-1", "toolName": "edit_files", "status": "succeeded"},
+                {"attemptId": "attempt-1", "generation": 4, "toolName": "run_command", "status": "failed"},
+                {"attemptId": "attempt-1", "generation": 3, "toolName": "old_generation", "status": "succeeded"},
+                {"attemptId": "attempt-gone", "toolName": "read_file", "status": "succeeded", "requestId": "extra fields are ignored"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let view = view_from_file(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+    let text = screen(&view, WIDE);
+    let attempt_line = text.find("attempt 4 · running").expect(&text);
+    let orphans = text
+        .find("Tool calls without an attempt record")
+        .expect(&text);
+    for (expected, under_attempt) in [
+        ("tool edit_files · succeeded", true),
+        ("tool run_command · failed", true),
+        ("attempt attempt-1 · tool old_generation · succeeded", false),
+        ("attempt attempt-gone · tool read_file · succeeded", false),
+    ] {
+        let at = text
+            .find(expected)
+            .unwrap_or_else(|| panic!("missing {expected:?} in\n{text}"));
+        assert_eq!(
+            at > attempt_line && at < orphans,
+            under_attempt,
+            "{expected:?} in\n{text}"
+        );
+    }
+    assert_eq!(view.processes.len(), 1, "tool calls are not process rows");
+}
+
 #[test]
 fn a_saved_state_renders_as_text_and_as_svg_without_a_terminal() {
     let directory = std::env::temp_dir().join(format!("tui-snapshot-{}", std::process::id()));

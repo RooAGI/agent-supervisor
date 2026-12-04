@@ -116,6 +116,16 @@ agent-supervisor-tui --snapshot \
 agent-supervisor-tui --snapshot --from state.json --format text
 ```
 
+A saved state may also carry a `toolCalls` list: tool calls the host
+application recorded, which the Supervisor does not see itself. Each entry has
+an `attemptId`, a `toolName`, a `status` and, optionally, the attempt's
+`generation`. A call appears as a line under its attempt; calls whose attempt
+is not in the state are listed after the runs.
+
+```json
+{"toolCalls": [{"attemptId": "<attemptId>", "generation": 1, "toolName": "edit_files", "status": "succeeded"}]}
+```
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--size COLSxROWS` | `110x34` | Screen size to draw, at least `40x12` |

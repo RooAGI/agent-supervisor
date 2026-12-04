@@ -40,6 +40,20 @@ enum PendingAction {
     StopAll,
 }
 
+/// One tool call a host application recorded for an attempt, such as a
+/// worker's file edit or command. It is a line under its attempt, not an OS
+/// process.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolCall {
+    attempt_id: String,
+    /// Matches the attempt's generation when given.
+    #[serde(default)]
+    generation: Option<u64>,
+    tool_name: String,
+    status: String,
+}
+
 /// Everything the screen shows. `render` draws it; nothing else writes to the terminal.
 #[derive(Default)]
 struct View {
@@ -48,6 +62,9 @@ struct View {
     attempts: Vec<TuiAttempt>,
     coordinator_process: Option<TuiCoordinatorProcess>,
     processes: Vec<TuiProcess>,
+    /// Tool calls the host recorded, from a saved state; the Supervisor
+    /// itself does not record tool calls.
+    tool_calls: Vec<ToolCall>,
     /// Position in display order (see `display_order`).
     selected: usize,
     detail: bool,
@@ -242,8 +259,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// A view from a saved Supervisor state: a JSON object with the `processes`,
-/// `runs`, `activities` and `attempts` of a TUI snapshot
-/// response. Missing lists are empty.
+/// `runs`, `activities` and `attempts` of a TUI snapshot response, and
+/// optionally the host's `toolCalls`. Missing lists are empty.
 fn view_from_file(path: &std::path::Path) -> Result<View, Box<dyn std::error::Error>> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
     fn list<T: serde::de::DeserializeOwned>(
@@ -273,6 +290,7 @@ fn view_from_file(path: &std::path::Path) -> Result<View, Box<dyn std::error::Er
             .map(serde_json::from_value)
             .transpose()?,
     );
+    view.tool_calls = list(&value, "toolCalls")?;
     Ok(view)
 }
 
@@ -1056,6 +1074,13 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
                         sanitize(&evidence, 96)
                     )),
                 ]));
+                for call in view
+                    .tool_calls
+                    .iter()
+                    .filter(|call| call_belongs_to(call, attempt))
+                {
+                    lines.push(tool_call_line("        ", call));
+                }
                 // Processes the Supervisor still reports are listed; those
                 // whose details are gone (they exited) become one count line.
                 let mut gone = 0usize;
@@ -1086,7 +1111,41 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
         }
     }
 
+    let orphans = view
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            !view
+                .attempts
+                .iter()
+                .any(|attempt| call_belongs_to(call, attempt))
+        })
+        .collect::<Vec<_>>();
+    if !orphans.is_empty() {
+        lines.push(Line::default());
+        lines.push(heading("Tool calls without an attempt record"));
+        for call in orphans {
+            lines.push(tool_call_line(
+                &format!("  attempt {} · ", sanitize(&call.attempt_id, 64)),
+                call,
+            ));
+        }
+    }
     lines
+}
+
+fn call_belongs_to(call: &ToolCall, attempt: &TuiAttempt) -> bool {
+    call.attempt_id == attempt.attempt_id
+        && call
+            .generation
+            .is_none_or(|generation| generation == attempt.generation)
+}
+
+fn tool_call_line(prefix: &str, call: &ToolCall) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(format!("{prefix}tool {} · ", sanitize(&call.tool_name, 48))),
+        state_span(&call.status),
+    ])
 }
 
 fn render_work(frame: &mut Frame, view: &View, area: Rect) {
