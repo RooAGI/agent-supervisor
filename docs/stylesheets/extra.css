@@ -76,6 +76,13 @@ body { background: var(--brand-paper); }
 .landing-hero__meta { display: flex; flex-wrap: wrap; gap: .6rem 1.1rem; margin-top: 2rem; color: #93adb3; font: 600 .62rem "JetBrains Mono", monospace; letter-spacing: .1em; }
 
 .execution-visual { align-self: center; padding: 1.25rem; border: 1px solid rgba(191, 224, 220, .22); border-radius: .9rem; background: rgba(9, 28, 39, .76); box-shadow: 0 1.4rem 3.5rem rgba(0, 0, 0, .25); backdrop-filter: blur(12px); }
+.execution-visual__demo { margin: 1.25rem 0; }
+/* A recorded terminal needs the full hero width to stay readable: the copy sits above it. */
+.landing-hero--demo { grid-template-columns: minmax(0, 1fr); }
+.landing-hero--demo .landing-hero__copy { max-width: 48rem; }
+.landing-hero--demo .execution-visual { justify-self: center; width: 100%; max-width: 64rem; }
+.execution-visual__demo img { display: block; width: 100%; height: auto; border-radius: .45rem; }
+.execution-visual__demo figcaption { margin-top: .65rem; color: #a8bec1; font-size: .72rem; line-height: 1.5; }
 .execution-visual__top, .execution-visual__foot { display: flex; align-items: center; justify-content: space-between; gap: .8rem; color: #8ca9af; font: 600 .58rem "JetBrains Mono", monospace; letter-spacing: .1em; }
 .execution-visual__top > span:first-child { display: flex; gap: .3rem; }
 .execution-visual__top i { width: .42rem; height: .42rem; border-radius: 50%; background: #63818a; }
