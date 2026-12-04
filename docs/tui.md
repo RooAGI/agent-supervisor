@@ -74,12 +74,9 @@ reused.
 The coordinator appears as a service root header with its observed service PID
 and executable. If the service cannot read its executable path, the TUI shows
 the exact `current_exe()` limitation; coordinator state is not a managed child
-row. FlowRun, task, post, attempt and worker IDs are contextual labels and
-records in the coordinated-work panel, never standalone OS process rows.
-Validated worker tool requests appear under their attempt with request ID, tool
-name and lifecycle state. A tool request gains an OS child row only when an
-observed Supervisor process ID is explicitly linked to it. Keys act at once; there is
-no need to press Return:
+row. Project, flow run, task, post, attempt and worker IDs are contextual
+labels and records in the coordinated-work panel, never standalone OS process
+rows. Keys act at once; there is no need to press Return:
 
 | Key | Action |
 |---|---|
@@ -87,7 +84,7 @@ no need to press Return:
 | `i` / `Enter` | Show or hide details for the selected process |
 | `s` | Stop the selected process; press `y` to confirm, any other key cancels |
 | `a` | Stop all managed processes; press `y` to confirm, any other key cancels |
-| `PgDn` / `PgUp` | Scroll the runs and FlowRuns panel |
+| `PgDn` / `PgUp` | Scroll the runs panel |
 | `r` | Refresh the list |
 | `?` | Show help; any key closes it |
 | `Esc` | Close details, or quit |
@@ -114,9 +111,19 @@ agent-supervisor-tui --snapshot \
   --service-socket /path/to/supervisor.sock --token-file /path/to/view.token \
   --size 120x30 --format svg > dashboard.svg
 
-# A saved state: a JSON object with the processes, runs, activities,
-# attempts and flowRuns lists of a TUI snapshot response:
+# A saved state: a JSON object with the processes, runs, activities
+# and attempts lists of a TUI snapshot response:
 agent-supervisor-tui --snapshot --from state.json --format text
+```
+
+A saved state may also carry a `toolCalls` list: tool calls the host
+application recorded, which the Supervisor does not see itself. Each entry has
+an `attemptId`, a `toolName`, a `status` and, optionally, the attempt's
+`generation`. A call appears as a line under its attempt; calls whose attempt
+is not in the state are listed after the runs.
+
+```json
+{"toolCalls": [{"attemptId": "<attemptId>", "generation": 1, "toolName": "edit_files", "status": "succeeded"}]}
 ```
 
 | Option | Default | Meaning |

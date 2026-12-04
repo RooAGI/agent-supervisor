@@ -31,87 +31,8 @@ async def main() -> None:
     control = await SupervisorServiceClient.connect(
         socket_path, token_path=control_token_path, role="control"
     )
-    flow = await control.register_flow_run({
-        "flowId": "flow-python-e2e",
-        "boardId": "board-python-e2e",
-        "flowRevision": 0,
-        "tasks": [{
-            "taskId": "task-python-e2e", "postId": "post-python-e2e",
-            "title": "Python FlowRun task", "dependencies": [], "assignee": None,
-            "state": "ready", "waitingReason": None, "attemptId": None,
-            "generation": None, "lastSourceCursor": 0,
-        }],
-    }, coordinator_id="python-e2e")
-    assert flow["flowId"] == "flow-python-e2e"
-    claimed_flow = await control.claim_flow_run(
-        flow["flowId"], expected_fence=0, coordinator_id="python-e2e"
-    )
-    assert claimed_flow["coordinatorFence"] == 1
-    invocation = {
-        "runtimeOptions": {"checkpointEndpoint": "http://127.0.0.1/checkpoints"},
-        "graph": {"id": "python-e2e"}, "input": {"messages": []},
-    }
-    assert await control.update_flow_invocations(
-        flow["flowId"], {"task-python-e2e": invocation},
-        claimed_flow["coordinatorFence"],
-    ) == 1
-    await control.bind_flow_attempt(
-        flow_id=flow["flowId"], task_id="task-python-e2e",
-        attempt_id="attempt-python-e2e", generation=1, source_cursor=1, fence=1,
-    )
-    await control.reconcile_flow_attempt(
-        flow_id=flow["flowId"], task_id="task-python-e2e", fence=1,
-        outcome={
-            "attemptId": "attempt-python-e2e", "generation": 1,
-            "sourceCursor": 2, "status": "succeeded",
-            "workflowCancelRequested": False,
-        },
-    )
-    reviewed_flow = await control.apply_flow_review(
-        flow_id=flow["flowId"], task_id="task-python-e2e", flow_revision=1,
-        evidence={"verdict": "approved", "summary": "Python client contract test"},
-        fence=1,
-    )
-    assert reviewed_flow["tasks"]["task-python-e2e"]["state"] == "completed"
-    cancel_flow = await control.register_flow_run({
-        "flowId": "flow-python-cancel-e2e",
-        "boardId": "board-python-cancel-e2e",
-        "flowRevision": 0,
-        "tasks": [{
-            "taskId": "task-python-cancel-e2e", "postId": "post-python-cancel-e2e",
-            "title": "Python cancel contract", "dependencies": [], "assignee": None,
-            "state": "ready", "waitingReason": None, "attemptId": None,
-            "generation": None, "lastSourceCursor": 0,
-        }],
-    }, coordinator_id="python-cancel-e2e")
-    cancel_flow = await control.claim_flow_run(
-        cancel_flow["flowId"], expected_fence=0, coordinator_id="python-cancel-e2e"
-    )
-    await control.bind_flow_attempt(
-        flow_id="flow-python-cancel-e2e", task_id="task-python-cancel-e2e",
-        attempt_id="attempt-python-cancel-e2e", generation=1, source_cursor=1, fence=1,
-    )
-    cancel_flow = await control.cancel_flow_task(
-        flow_id="flow-python-cancel-e2e", task_id="task-python-cancel-e2e",
-        attempt_id="attempt-python-cancel-e2e", generation=1, fence=1,
-    )
-    assert cancel_flow["tasks"]["task-python-cancel-e2e"]["cancelRequested"] is True
-    cancel_flow = await control.reconcile_flow_attempt(
-        flow_id="flow-python-cancel-e2e", task_id="task-python-cancel-e2e", fence=1,
-        outcome={
-            "attemptId": "attempt-python-cancel-e2e", "generation": 1,
-            "sourceCursor": 2, "status": "cancelled", "workflowCancelRequested": True,
-        },
-    )
-    assert cancel_flow["tasks"]["task-python-cancel-e2e"]["state"] == "cancelled"
-
     view = await SupervisorServiceClient.connect(socket_path, token_path=view_token_path, role="view")
     snapshot = await view.snapshot()
-    assert {flow["flowId"] for flow in snapshot.flow_runs} == {
-        "flow-node-e2e", "flow-python-e2e", "flow-node-cancel-e2e", "flow-python-cancel-e2e"
-    }
-    python_flow = next(flow for flow in snapshot.flow_runs if flow["flowId"] == "flow-python-e2e")
-    assert python_flow["tasks"]["task-python-e2e"]["state"] == "completed"
     assert any(run.run_id == run_id for run in snapshot.runs)
     assert any(activity.activity_id == activity_id for activity in snapshot.activities)
     attempt = next(item for item in snapshot.attempts if item.attempt_id == attempt_id)
@@ -161,7 +82,7 @@ async def main() -> None:
         {"reasonCode": "cross_client_e2e"},
     )
     await subscription.close()
-    print("cross-client snapshot, FlowRun registration/claim, task cancellation reconciliation, output replay, and scoped cancellation passed")
+    print("cross-client snapshot, output replay, and scoped cancellation passed")
 
 
 if __name__ == "__main__":

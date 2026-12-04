@@ -77,16 +77,17 @@ try {
   assert.match(replayed, /survived/, 'the service owns output draining after client disconnect')
   outputClient.close()
 
-  const flowboardPostId = 'board:flowboard%3Aa6e188d5a21606a1c071b0a7a8f2b33a17a5fb43387093523c9d48655ad27f7e:/Users/louis/sources/rooagi-sandbox:agent-supervisor:post:00000000000000000017'
-  assert.ok(Buffer.byteLength(flowboardPostId) > 128)
+  // Host-supplied post IDs can be long; they are kept whole, past the 128-byte label limit.
+  const longPostId = `board:${'a'.repeat(96)}:/workspace/example-project:post:${'0'.repeat(20)}`
+  assert.ok(Buffer.byteLength(longPostId) > 128)
   const stoppable = await client.start({
     executable: '/bin/sleep', args: ['30'],
-    metadata: { framework: 'codex', runLabel: 'provider-run', projectId: 'project', flowRunId: 'flow', taskId: 'task', postId: flowboardPostId, workerId: 'worker', runtimeRunId: 'runtime' },
+    metadata: { framework: 'codex', runLabel: 'provider-run', projectId: 'project', flowRunId: 'flow', taskId: 'task', postId: longPostId, workerId: 'worker', runtimeRunId: 'runtime' },
     policy
   })
   const view = await SupervisorClient.connect({ socketPath, tokenPath: tokens.view, role: 'view' })
   const row = (await view.snapshot()).processes.find((process) => process.processId === stoppable.processId)
-  assert.equal(row?.postId, flowboardPostId)
+  assert.equal(row?.postId, longPostId)
   assert.equal(row?.workerId, 'worker')
   assert.equal(row?.runtimeRunId, 'runtime')
   assert.equal(row?.runLabel, 'provider-run')
@@ -104,47 +105,6 @@ try {
   const run = await client.registerRun({ projectId: 'project', flowRunId: 'flow' })
   const activity = await client.registerActivity({ runId: run.runId, kind: 'worker' })
   const attempt = await client.registerAttempt({ activityId: activity.activityId })
-  const nodeFlow = await client.registerFlowRun({
-    coordinatorId: 'node-e2e',
-    projection: {
-      flowId: 'flow-node-e2e', boardId: 'board-node-e2e', flowRevision: 0,
-      tasks: [{ taskId: 'task-node-e2e', postId: 'post-node-e2e', title: 'Node FlowRun task', dependencies: [], assignee: null, state: 'ready', waitingReason: null, attemptId: null, generation: null, lastSourceCursor: 0 }]
-    }
-  })
-  assert.equal(nodeFlow.flowId, 'flow-node-e2e')
-  const claimedNodeFlow = await client.claimFlowRun({ flowId: nodeFlow.flowId, coordinatorId: 'node-e2e', expectedFence: 0 })
-  assert.equal(claimedNodeFlow.coordinatorFence, 1)
-  const nodeInvocation = { runtimeOptions: { checkpointEndpoint: 'http://127.0.0.1/checkpoints' }, graph: { id: 'node-e2e' }, input: { messages: [] } }
-  assert.equal((await client.updateFlowInvocations({ flowId: nodeFlow.flowId, invocations: { 'task-node-e2e': nodeInvocation }, fence: claimedNodeFlow.coordinatorFence })).count, 1)
-  await client.bindFlowAttempt({
-    flowId: nodeFlow.flowId, taskId: 'task-node-e2e', attemptId: 'attempt-node-e2e',
-    generation: 1, sourceCursor: 1, fence: 1
-  })
-  await client.reconcileFlowAttempt({
-    flowId: nodeFlow.flowId, taskId: 'task-node-e2e', fence: 1,
-    outcome: { attemptId: 'attempt-node-e2e', generation: 1, sourceCursor: 2, status: 'succeeded', workflowCancelRequested: false }
-  })
-  const reviewedNodeFlow = await client.applyFlowReview({
-    flowId: nodeFlow.flowId, taskId: 'task-node-e2e', flowRevision: 1, fence: 1,
-    evidence: { verdict: 'approved', summary: 'Node client contract test' }
-  })
-  assert.equal(reviewedNodeFlow.tasks['task-node-e2e'].state, 'completed')
-  const cancelFlow = await client.registerFlowRun({
-    coordinatorId: 'node-cancel-e2e',
-    projection: {
-      flowId: 'flow-node-cancel-e2e', boardId: 'board-node-cancel-e2e', flowRevision: 0,
-      tasks: [{ taskId: 'task-node-cancel-e2e', postId: 'post-node-cancel-e2e', title: 'Cancelable task', dependencies: [], assignee: null, state: 'ready', waitingReason: null, attemptId: null, generation: null, lastSourceCursor: 0 }]
-    }
-  })
-  const claimedCancelFlow = await client.claimFlowRun({ flowId: cancelFlow.flowId, coordinatorId: 'node-cancel-e2e', expectedFence: 0 })
-  await client.bindFlowAttempt({ flowId: cancelFlow.flowId, taskId: 'task-node-cancel-e2e', attemptId: 'attempt-node-cancel-e2e', generation: 1, sourceCursor: 1, fence: claimedCancelFlow.coordinatorFence })
-  const cancelRequestedFlow = await client.cancelFlowTask({ flowId: cancelFlow.flowId, taskId: 'task-node-cancel-e2e', attemptId: 'attempt-node-cancel-e2e', generation: 1, fence: claimedCancelFlow.coordinatorFence })
-  assert.equal(cancelRequestedFlow.tasks['task-node-cancel-e2e'].cancelRequested, true)
-  const cancelledFlow = await client.reconcileFlowAttempt({
-    flowId: cancelFlow.flowId, taskId: 'task-node-cancel-e2e', fence: claimedCancelFlow.coordinatorFence,
-    outcome: { attemptId: 'attempt-node-cancel-e2e', generation: 1, sourceCursor: 2, status: 'cancelled', workflowCancelRequested: true }
-  })
-  assert.equal(cancelledFlow.tasks['task-node-cancel-e2e'].state, 'cancelled')
   const interoperable = await client.start({
     executable: '/bin/sh', args: ['-c', 'printf "interop-output\\n"; sleep 30'],
     metadata: { framework: 'node-e2e', projectId: 'project', flowRunId: 'flow', taskId: 'interop' },
@@ -166,7 +126,7 @@ try {
     encoding: 'utf8', env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../../python', import.meta.url)) }, timeout: 15000
   })
   assert.equal(python.status, 0, `Python SDK cross-client observer failed: ${python.stderr}`)
-  assert.match(python.stdout, /cross-client snapshot, FlowRun registration\/claim, task cancellation reconciliation, output replay, and scoped cancellation passed/)
+  assert.match(python.stdout, /cross-client snapshot, output replay, and scoped cancellation passed/)
   try { await interoperable.stop(100) } catch (error) { throw new Error(`stopping attempt-associated process failed: ${error.message}`) }
   try { await foreignProcess.stop(100) } catch (error) { throw new Error(`stopping process without attempt association failed: ${error.message}`) }
   await interoperable.wait()
@@ -174,9 +134,6 @@ try {
   const coordinatorSnapshot = await client.snapshot()
   assert.equal(coordinatorSnapshot.runs.find((value) => value.runId === run.runId).context.flowRunId, 'flow')
   assert.equal(coordinatorSnapshot.attempts.find((value) => value.attemptId === attempt.attemptId).status, 'cancelled')
-  const snapshotFlow = coordinatorSnapshot.flowRuns.find((value) => value.flowId === 'flow-node-e2e')
-  assert.equal(snapshotFlow.coordinatorFence, 1)
-  assert.equal(snapshotFlow.tasks['task-node-e2e'].state, 'completed')
   assert.ok(!JSON.stringify(coordinatorSnapshot).includes(attempt.reporterToken))
   assert.ok(!JSON.stringify(coordinatorSnapshot).includes(attempt.cancelToken))
 
@@ -195,7 +152,7 @@ try {
   await new Promise((resolve, reject) => {
     service.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`service exited with ${code}`)))
   })
-  console.log('Node/Python client-service cross-client snapshot, FlowRun coordination, process output capability, authorized cancellation, reattach, stdio, revocation, and shutdown checks passed')
+  console.log('Node/Python client-service cross-client snapshot, process output capability, authorized cancellation, reattach, stdio, revocation, and shutdown checks passed')
 } finally {
   reporter?.close()
   canceller?.close()

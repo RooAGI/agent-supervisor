@@ -1,10 +1,10 @@
 use super::{
     apply_event, buffer_to_svg, buffer_to_text, display_order, handle_key, process_depth,
-    read_responses, render_to_buffer, sanitize, view_from_file, Confirmation, KeyOutcome, Options, SnapshotFormat, View,
-    DEFAULT_SNAPSHOT_SIZE,
+    read_responses, render_to_buffer, sanitize, view_from_file, Confirmation, KeyOutcome, Options,
+    SnapshotFormat, View, DEFAULT_SNAPSHOT_SIZE,
 };
 use agent_supervisor::tui::{
-    read_frame, write_frame, TuiActivity, TuiAttempt, TuiCoordinatorProcess, TuiProcess, TuiRequest, TuiResponse, TuiRun, TuiToolActivity,
+    read_frame, write_frame, TuiActivity, TuiAttempt, TuiProcess, TuiRequest, TuiResponse, TuiRun,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
@@ -88,8 +88,14 @@ fn process_rows_use_pid_fallback_after_preferred_labels_and_keep_ancestry() {
     let text = screen(&view, WIDE);
 
     assert!(text.contains("managed · PID 41"), "{text}");
-    let parent_row = text.lines().find(|line| line.contains("managed · PID 41")).unwrap();
-    let child_row = text.lines().find(|line| line.contains("managed · PID 42")).unwrap();
+    let parent_row = text
+        .lines()
+        .find(|line| line.contains("managed · PID 41"))
+        .unwrap();
+    let child_row = text
+        .lines()
+        .find(|line| line.contains("managed · PID 42"))
+        .unwrap();
     assert!(
         child_row.find("managed · PID 42").unwrap() > parent_row.find("managed · PID 41").unwrap(),
         "{text}"
@@ -101,17 +107,47 @@ fn process_rows_use_pid_fallback_after_preferred_labels_and_keep_ancestry() {
 
 #[test]
 fn terminal_runs_are_kept_in_recent_history_and_sorted_newest_first() {
-    let mut older = TuiRun { run_id: "older".into(), manager_id: "manager".into(), status: "succeeded".into(), context: json!({}), revision: 1, updated_at_ms: 10 };
+    let mut older = TuiRun {
+        run_id: "older".into(),
+        manager_id: "manager".into(),
+        status: "succeeded".into(),
+        context: json!({}),
+        revision: 1,
+        updated_at_ms: 10,
+    };
     older.context = json!({"taskId":"older-task"});
-    let newer = TuiRun { run_id: "newer".into(), manager_id: "manager".into(), status: "failed".into(), context: json!({"taskId":"newer-task"}), revision: 1, updated_at_ms: 20 };
-    let active = TuiRun { run_id: "active".into(), manager_id: "manager".into(), status: "running".into(), context: json!({"taskId":"active-task"}), revision: 1, updated_at_ms: 15 };
-    let view = View { runs: vec![older, newer, active], ..View::default() };
+    let newer = TuiRun {
+        run_id: "newer".into(),
+        manager_id: "manager".into(),
+        status: "failed".into(),
+        context: json!({"taskId":"newer-task"}),
+        revision: 1,
+        updated_at_ms: 20,
+    };
+    let active = TuiRun {
+        run_id: "active".into(),
+        manager_id: "manager".into(),
+        status: "running".into(),
+        context: json!({"taskId":"active-task"}),
+        revision: 1,
+        updated_at_ms: 15,
+    };
+    let view = View {
+        runs: vec![older, newer, active],
+        ..View::default()
+    };
     let text = screen(&view, WIDE);
 
     assert!(text.contains("Active and nonterminal runs"), "{text}");
     assert!(text.contains("Recent terminal runs"), "{text}");
-    assert!(text.find("active-task").unwrap() < text.find("newer-task").unwrap(), "{text}");
-    assert!(text.find("newer-task").unwrap() < text.find("older-task").unwrap(), "{text}");
+    assert!(
+        text.find("active-task").unwrap() < text.find("newer-task").unwrap(),
+        "{text}"
+    );
+    assert!(
+        text.find("newer-task").unwrap() < text.find("older-task").unwrap(),
+        "{text}"
+    );
 }
 
 #[test]
@@ -119,7 +155,11 @@ fn exited_processes_are_hidden_from_the_live_manager_and_selection() {
     let mut exited = process("old", 10, "old-task");
     exited.alive = false;
     let live = process("live", 20, "live-task");
-    let mut view = View { processes: vec![exited, live], can_control: true, ..View::default() };
+    let mut view = View {
+        processes: vec![exited, live],
+        can_control: true,
+        ..View::default()
+    };
     let text = screen(&view, WIDE);
 
     assert!(text.contains("managed OS processes (1)"), "{text}");
@@ -128,36 +168,6 @@ fn exited_processes_are_hidden_from_the_live_manager_and_selection() {
     assert_eq!(view.selected_process().unwrap().process_id, "live");
     handle_key(&mut view, key(KeyCode::Char('s')), false);
     assert_eq!(view.confirmation, Some(Confirmation::Stop("live".into())));
-}
-
-#[test]
-fn tool_requests_render_as_attempt_activity_and_do_not_create_process_rows() {
-    let view = View {
-        runs: vec![TuiRun { run_id: "run-1".into(), manager_id: "manager-1".into(), status: "running".into(), context: json!({"flowRunId":"flow-1","taskId":"task-4"}), revision: 1, updated_at_ms: 10 }],
-        activities: vec![TuiActivity { activity_id: "activity-1".into(), run_id: "run-1".into(), kind: "worker".into(), status: "running".into(), health: "healthy".into(), last_contact_at_ms: None, waiting_reason: None, revision: 1, updated_at_ms: 10 }],
-        coordinator_process: Some(TuiCoordinatorProcess {
-            pid: 314,
-            executable: Some("/opt/agent-supervisor-service".into()),
-            identity_limitation: None,
-        }),
-        attempts: vec![TuiAttempt {
-            attempt_id: "attempt-2".into(), activity_id: "activity-1".into(), run_id: "run-1".into(),
-            generation: 3, status: "running".into(), cancellation: "none".into(), process_ids: vec![],
-            reports: vec![], revision: 1, updated_at_ms: 10,
-        }],
-        tool_requests: vec![TuiToolActivity {
-            request_id: "request-7".into(), attempt_id: "attempt-2".into(), generation: 3,
-            flow_id: "flow-1".into(), task_id: "task-4".into(), tool_name: "exec".into(),
-            status: "pending".into(), supervisor_process_id: Some("stale-or-unobserved".into()), updated_at_ms: 10,
-        }],
-        ..View::default()
-    };
-    let text = screen(&view, WIDE);
-    assert!(text.contains("Coordinator PID 314"), "{text}");
-    assert!(text.contains("attempt 3 · running"), "{text}");
-    assert!(text.contains("tool exec · pending · request request-7"), "{text}");
-    assert!(text.contains("managed OS processes (0)"), "{text}");
-    assert!(!text.contains("stale-or-unobserved"), "{text}");
 }
 
 #[test]
@@ -282,7 +292,7 @@ fn keys_move_show_details_open_help_and_quit() {
     );
 }
 
-fn flowrun_view() -> View {
+fn work_view() -> View {
     let run = TuiRun {
         run_id: "run-1".into(),
         manager_id: "manager-1".into(),
@@ -294,11 +304,11 @@ fn flowrun_view() -> View {
     let activity = TuiActivity {
         activity_id: "activity-1".into(),
         run_id: "run-1".into(),
-        kind: "flowrun_task".into(),
+        kind: "task".into(),
         status: "waitingForApproval".into(),
         health: "healthy".into(),
         last_contact_at_ms: Some(9_500),
-        waiting_reason: Some("review needed".into()),
+        waiting_reason: Some("review \u{1b}[31mneeded".into()),
         revision: 3,
         updated_at_ms: 10_000,
     };
@@ -330,17 +340,6 @@ fn flowrun_view() -> View {
         worker_id: Some("worker-1".into()),
         runtime_run_id: Some("runtime-1".into()),
     };
-    let flow = json!({
-        "flowId":"flow-1", "boardId":"board-1", "flowRevision":9,
-        "pendingSync":true, "syncError":"temporary failure",
-        "tasks":{"task-1":{
-            "postId":"post-1", "title":"Inspect", "state":"running",
-            "waitingReason":"worker approval", "attemptId":"attempt-1", "generation":4,
-            "processId":"v1:manager-1:7", "runtimeRunId":"runtime-1",
-            "cancelRequested":true,
-            "lastOutcome":{"status":"unknown","reason":"awaiting \u{1b}[31mhost","evidence":{"step":"checkpoint\u{1b}[31m"}}
-        }}
-    });
     let mut view = View {
         notice: "Supervisor connection stale/disconnected".into(),
         ..View::default()
@@ -350,35 +349,24 @@ fn flowrun_view() -> View {
         vec![run],
         vec![activity],
         vec![attempt],
-        vec![flow],
         None,
-        vec![],
     );
     view
 }
 
 #[test]
-fn flowrun_view_joins_task_attempt_process_evidence_and_waiting_state() {
-    let text = screen(&flowrun_view(), WIDE);
+fn work_view_joins_run_attempt_process_evidence_and_waiting_state() {
+    let text = screen(&work_view(), WIDE);
     for expected in [
-        "1 run(s) · 1 active process(es) · 1 FlowRun(s)",
-        "LangGraph · running · project project-1 · FlowRun flow-1 · task task-1",
-        "flowrun_task · waitingForApproval · health healthy · waiting review needed · last contact 9500",
+        "1 run(s) · 1 active process(es)",
+        "LangGraph · running · project project-1 · flow run flow-1 · task task-1",
+        "task · waitingForApproval · health healthy · waiting review [31mneeded · last contact 9500",
         "attempt 4 · running · cancel requested",
         "process v1:manager-1:7 · LangGraph",
-        "Flowboard sync pending",
-        "task task-1 · post post-1",
-        "attempt attempt-1 · generation 4",
-        "runtime runtime-1",
-        "cancellation requested · awaiting worker outcome",
-        "outcome unknown · awaiting [31mhost",
-        "evidence {\"step\":\"checkpoint\\u001b[31m\"}",
-        "temporary failure",
         "Supervisor connection stale/disconnected",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in\n{text}");
     }
-    assert!(!text.contains("cancellation confirmed by worker outcome"));
     assert!(
         !text.contains('\u{1b}'),
         "no control characters from Supervisor data reach the screen"
@@ -386,42 +374,13 @@ fn flowrun_view_joins_task_attempt_process_evidence_and_waiting_state() {
 }
 
 #[test]
-fn flowrun_view_reports_confirmed_cancellation_from_terminal_worker_state() {
-    let view = View {
-        flow_runs: vec![json!({
-            "flowId":"flow-1", "boardId":"board-1", "pendingSync":false,
-            "tasks":{"task-1":{"postId":"post-1","title":"Inspect","state":"cancelled","cancelRequested":false}}
-        })],
-        ..View::default()
-    };
-    assert!(screen(&view, WIDE).contains("cancellation confirmed by worker outcome"));
-}
-
-#[test]
-fn a_closed_flowrun_says_how_it_ended_instead_of_listing_its_tasks() {
-    let view = View {
-        flow_runs: vec![
-            json!({
-                "flowId":"flow-abandoned", "boardId":"board-1", "pendingSync":false,
-                "completed":true, "abandonedReason":"owner moved on",
-                "tasks":{"task-1":{"postId":"post-1","title":"Stuck task","state":"blocked"}}
-            }),
-            json!({
-                "flowId":"flow-done", "boardId":"board-1", "pendingSync":false, "completed":true,
-                "tasks":{"task-2":{"postId":"post-2","title":"Done task","state":"completed"}}
-            }),
-        ],
-        ..View::default()
-    };
-    let text = screen(&view, WIDE);
-    assert!(text.contains("abandoned · owner moved on · 1 task(s) kept as a record"), "{text}");
-    assert!(text.contains("completed · 1 task(s)"), "{text}");
-    assert!(!text.contains("Stuck task") && !text.contains("Done task"), "{text}");
-}
-
-#[test]
 fn a_long_runs_panel_scrolls_and_says_so() {
-    let mut view = flowrun_view();
+    let mut view = work_view();
+    let first = view.runs[0].clone();
+    view.runs.extend((2..12).map(|index| TuiRun {
+        run_id: format!("run-{index}"),
+        ..first.clone()
+    }));
     let text = screen(&view, (120, 20));
     assert!(text.contains("PgUp/PgDn to scroll (0/"), "{text}");
     handle_key(&mut view, key(KeyCode::PageDown), false);
@@ -481,6 +440,56 @@ fn snapshot_options_need_a_source_and_valid_size_and_format() {
     );
 }
 
+// A host can add the tool calls it recorded to a saved state; each is a line
+// under its attempt, never a process row.
+#[test]
+fn a_saved_states_tool_calls_appear_under_their_attempt() {
+    let directory = std::env::temp_dir().join(format!("tui-tool-calls-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("state.json");
+    let base = work_view();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "processes": [serde_json::to_value(&base.processes[0]).unwrap()],
+            "runs": [serde_json::to_value(&base.runs[0]).unwrap()],
+            "activities": [serde_json::to_value(&base.activities[0]).unwrap()],
+            "attempts": [serde_json::to_value(&base.attempts[0]).unwrap()],
+            "toolCalls": [
+                {"attemptId": "attempt-1", "toolName": "edit_files", "status": "succeeded"},
+                {"attemptId": "attempt-1", "generation": 4, "toolName": "run_command", "status": "failed"},
+                {"attemptId": "attempt-1", "generation": 3, "toolName": "old_generation", "status": "succeeded"},
+                {"attemptId": "attempt-gone", "toolName": "read_file", "status": "succeeded", "requestId": "extra fields are ignored"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let view = view_from_file(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+    let text = screen(&view, WIDE);
+    let attempt_line = text.find("attempt 4 · running").expect(&text);
+    let orphans = text
+        .find("Tool calls without an attempt record")
+        .expect(&text);
+    for (expected, under_attempt) in [
+        ("tool edit_files · succeeded", true),
+        ("tool run_command · failed", true),
+        ("attempt attempt-1 · tool old_generation · succeeded", false),
+        ("attempt attempt-gone · tool read_file · succeeded", false),
+    ] {
+        let at = text
+            .find(expected)
+            .unwrap_or_else(|| panic!("missing {expected:?} in\n{text}"));
+        assert_eq!(
+            at > attempt_line && at < orphans,
+            under_attempt,
+            "{expected:?} in\n{text}"
+        );
+    }
+    assert_eq!(view.processes.len(), 1, "tool calls are not process rows");
+}
+
 #[test]
 fn a_saved_state_renders_as_text_and_as_svg_without_a_terminal() {
     let directory = std::env::temp_dir().join(format!("tui-snapshot-{}", std::process::id()));
@@ -489,8 +498,7 @@ fn a_saved_state_renders_as_text_and_as_svg_without_a_terminal() {
     std::fs::write(
         &path,
         serde_json::to_vec(&json!({
-            "processes": [serde_json::to_value(process("v1:m:1", 4242, "inspect & <report>")).unwrap()],
-            "flowRuns": [{"flowId":"flow-1","boardId":"board-1","pendingSync":false,"tasks":{}}]
+            "processes": [serde_json::to_value(process("v1:m:1", 4242, "inspect & <report>")).unwrap()]
         }))
         .unwrap(),
     )
@@ -500,7 +508,6 @@ fn a_saved_state_renders_as_text_and_as_svg_without_a_terminal() {
     let text = buffer_to_text(&buffer);
     assert!(text.contains("managed OS processes (1)"), "{text}");
     assert!(text.contains("4242"), "{text}");
-    assert!(text.contains("FlowRun flow-1"), "{text}");
     assert_eq!(text.lines().count(), DEFAULT_SNAPSHOT_SIZE.1 as usize);
 
     let svg = buffer_to_svg(&buffer);
@@ -591,9 +598,7 @@ async fn interleaved_process_event_and_resync_before_list_response_are_handled()
                 runs: vec![],
                 activities: vec![],
                 attempts: vec![],
-                flow_runs: vec![],
                 coordinator_process: None,
-                tool_requests: vec![],
             },
         )
         .await
@@ -631,10 +636,21 @@ async fn interleaved_process_event_and_resync_before_list_response_are_handled()
 
 #[test]
 fn exited_processes_of_an_attempt_collapse_into_one_count_line() {
-    let mut view = flowrun_view();
-    view.attempts[0].process_ids.extend(["v1:manager-1:8".into(), "v1:manager-1:9".into()]);
+    let mut view = work_view();
+    view.attempts[0]
+        .process_ids
+        .extend(["v1:manager-1:8".into(), "v1:manager-1:9".into()]);
     let text = screen(&view, WIDE);
-    assert!(text.contains("process v1:manager-1:7 · LangGraph"), "{text}");
-    assert!(text.contains("2 processes exited · details no longer available"), "{text}");
-    assert!(!text.contains("v1:manager-1:8"), "exited processes are counted, not listed\n{text}");
+    assert!(
+        text.contains("process v1:manager-1:7 · LangGraph"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2 processes exited · details no longer available"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("v1:manager-1:8"),
+        "exited processes are counted, not listed\n{text}"
+    );
 }

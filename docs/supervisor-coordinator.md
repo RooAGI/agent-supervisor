@@ -21,8 +21,8 @@ so the service does not resume agent work from its journal alone.
 The service has one internal `managerId` for its lifetime. Its authenticated
 control role is the manager principal. A future multi-manager service must
 replace that singleton with separately authenticated manager identities and
-must scope every operation to one manager. A process ID, Flowboard ID, runtime
-run ID, or caller-provided label never grants authority.
+must scope every operation to one manager. A process ID, external task ID,
+runtime run ID, or caller-provided label never grants authority.
 
 | Record | Supervisor identity | Meaning and lifetime |
 | --- | --- | --- |
@@ -134,15 +134,6 @@ have happened. This provides at-most-once dispatch with an explicit uncertain
 window, not exactly-once execution. New intentional launches need new request
 IDs.
 
-For a Supervisor-owned FlowRun task, the manager may send
-`{"type":"cancelFlowTask","flowId":"flow-123","taskId":"task-7","attemptId":"<attemptId>","generation":2,"fence":1}`.
-The current attempt identity and coordinator fence are both checked. The
-service records cancellation intent and asks its worker adapter to send a
-cooperative cancel message. The task remains active until the worker reports a
-terminal result; an acknowledged cancellation becomes `cancelled`, while an
-unrequested process stop remains blocked pending workflow reconciliation.
-Repeated requests for the same active attempt are idempotent.
-
 `shutdown({graceMs})` is a control-only request. It stops accepting connections,
 requests cleanup through `shutdown_all()`, awaits the results, closes active
 service sessions, and removes the socket path.
@@ -170,45 +161,7 @@ socket is bound. `--state-dir` takes an exclusive service-instance lock so only
 one service owns that configured directory. The lock does not itself claim
 restart recovery; see the store/restart contract when enabled.
 
-### Supervisor-owned Flowboard outbox
-
-When FlowRun coordination is configured, the service owns the MCP stdio
-connection and the retry worker. Configure it on service startup with
-`--flowboard-mcp-command PATH` and one or more `--flowboard-mcp-arg ARG`
-options. Add `--flowboard-mcp-env NAME` to pass a selected variable from the
-service environment to the MCP child without placing its value in process
-arguments. The MCP process also inherits the service environment, so configure
-Flowboard credentials through the user service manager. Outbox delivery requires `--state-dir`; event append
-uses stable event and request IDs so a lost reply can be retried safely. The
-worker persists acknowledgement only after Flowboard confirms the new revision.
-On a revision conflict it reads the current Flow and rebases only after checking
-whether that stable event ID already exists. The service stops and reaps its
-MCP child when shutting down. Desktop clients do not own this connection and
-may disconnect while the outbox continues retrying.
-
-The service can own task dispatch through its Roo Runtime JSONL worker host.
-Configure its absolute executable and arguments with
-`--workflow-worker-command PATH` and repeated `--workflow-worker-arg ARG`
-options; `--workflow-worker-cwd DIR` sets an absolute working directory, and
-`--workflow-worker-env NAME` releases only named values from the service
-environment. The adapter starts each worker as a Supervisor-managed process,
-passes its invocation over stdin, and reconciles only validated attempt ID,
-generation, cursor, and status fields from worker stdout.
-
-Worker `succeeded` results move tasks to `readyForReview`; they never complete
-tasks by themselves. `applyFlowReview` requires the task to be in that state
-and a newer Flowboard revision, then records the supplied review evidence
-before completing the task and releasing dependent work. Review requests for
-active, blocked, cancelled, or already completed tasks are rejected.
-
-Control clients provide each task's transient `runtimeOptions`, `graph`, and
-`input` in the `invocations` map to `registerFlowRun`, or refresh them with
-`updateFlowInvocations` after reconnecting. These values stay in service memory
-and are sent only through the private process pipe; they are excluded from the
-coordinator journal, snapshots, and events. The configured Roo Runtime worker
-must use a durable checkpoint endpoint and its approved provider configuration.
-Without a configured worker or a task invocation, ready work stays queued and
-`status`/`snapshot` explain why dispatch is unavailable.
+### Running the service
 
 Example Unix lifecycle:
 
@@ -216,8 +169,6 @@ Example Unix lifecycle:
 agent-supervisor-service --socket "$XDG_RUNTIME_DIR/agent-supervisor.sock" \
   --state-dir "$XDG_STATE_HOME/agent-supervisor" \
   --ready-file "$XDG_RUNTIME_DIR/agent-supervisor.ready" \
-  --flowboard-mcp-command /usr/local/bin/flowboard-mcp \
-  --flowboard-mcp-arg stdio \
   --view-token-file "$XDG_CONFIG_HOME/agent-supervisor/view.token" \
   --control-token-file "$XDG_CONFIG_HOME/agent-supervisor/control.token" \
   --tui-token-file "$XDG_CONFIG_HOME/agent-supervisor/tui.token"
@@ -281,7 +232,8 @@ adapter still runs that code and reports its lifecycle. The service can keep a
 separate adapter process and its process tree supervised after the initiating
 client disconnects, but the service cannot keep in-process framework code alive
 after that code's host exits. Workflow decisions such as retry, task
-dependency, and business success remain with Flowboard or the framework; the
+dependency, and business success remain with the host application or the
+framework; the
 Supervisor provides bounded execution, authoritative process lifecycle, and
 the coordinator protocol. Restart recovery is a separate store/reconciliation
 feature and must report unrecoverable or uncertain work as such rather than

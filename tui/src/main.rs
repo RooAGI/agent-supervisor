@@ -1,6 +1,6 @@
 use agent_supervisor::tui::{
-    read_frame, write_frame, TuiActivity, TuiAttempt, TuiCoordinatorProcess, TuiProcess, TuiRequest, TuiResponse, TuiRun, TuiToolActivity,
-    PROTOCOL_VERSION,
+    read_frame, write_frame, TuiActivity, TuiAttempt, TuiCoordinatorProcess, TuiProcess,
+    TuiRequest, TuiResponse, TuiRun, PROTOCOL_VERSION,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::backend::{CrosstermBackend, TestBackend};
@@ -40,16 +40,31 @@ enum PendingAction {
     StopAll,
 }
 
+/// One tool call a host application recorded for an attempt, such as a
+/// worker's file edit or command. It is a line under its attempt, not an OS
+/// process.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolCall {
+    attempt_id: String,
+    /// Matches the attempt's generation when given.
+    #[serde(default)]
+    generation: Option<u64>,
+    tool_name: String,
+    status: String,
+}
+
 /// Everything the screen shows. `render` draws it; nothing else writes to the terminal.
 #[derive(Default)]
 struct View {
     runs: Vec<TuiRun>,
     activities: Vec<TuiActivity>,
     attempts: Vec<TuiAttempt>,
-    flow_runs: Vec<serde_json::Value>,
     coordinator_process: Option<TuiCoordinatorProcess>,
-    tool_requests: Vec<TuiToolActivity>,
     processes: Vec<TuiProcess>,
+    /// Tool calls the host recorded, from a saved state; the Supervisor
+    /// itself does not record tool calls.
+    tool_calls: Vec<ToolCall>,
     /// Position in display order (see `display_order`).
     selected: usize,
     detail: bool,
@@ -57,7 +72,7 @@ struct View {
     confirmation: Option<Confirmation>,
     notice: String,
     can_control: bool,
-    /// Lines scrolled in the runs and FlowRuns panel.
+    /// Lines scrolled in the runs panel.
     scroll: u16,
 }
 
@@ -68,22 +83,24 @@ impl View {
         runs: Vec<TuiRun>,
         activities: Vec<TuiActivity>,
         attempts: Vec<TuiAttempt>,
-        flow_runs: Vec<serde_json::Value>,
         coordinator_process: Option<TuiCoordinatorProcess>,
-        tool_requests: Vec<TuiToolActivity>,
     ) {
         self.processes = processes;
         self.runs = runs;
         self.activities = activities;
         self.attempts = attempts;
-        self.flow_runs = flow_runs;
         self.coordinator_process = coordinator_process;
-        self.tool_requests = tool_requests;
         self.clamp_selection();
     }
 
     fn clamp_selection(&mut self) {
-        self.selected = self.selected.min(self.processes.iter().filter(|process| process.alive).count().saturating_sub(1));
+        self.selected = self.selected.min(
+            self.processes
+                .iter()
+                .filter(|process| process.alive)
+                .count()
+                .saturating_sub(1),
+        );
     }
 
     /// The selected live process, in display order.
@@ -242,8 +259,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// A view from a saved Supervisor state: a JSON object with the `processes`,
-/// `runs`, `activities`, `attempts` and `flowRuns` of a TUI snapshot
-/// response. Missing lists are empty.
+/// `runs`, `activities` and `attempts` of a TUI snapshot response, and
+/// optionally the host's `toolCalls`. Missing lists are empty.
 fn view_from_file(path: &std::path::Path) -> Result<View, Box<dyn std::error::Error>> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
     fn list<T: serde::de::DeserializeOwned>(
@@ -267,10 +284,13 @@ fn view_from_file(path: &std::path::Path) -> Result<View, Box<dyn std::error::Er
         list(&value, "runs")?,
         list(&value, "activities")?,
         list(&value, "attempts")?,
-        list(&value, "flowRuns")?,
-        value.get("coordinatorProcess").cloned().map(serde_json::from_value).transpose()?,
-        list(&value, "toolRequests")?,
+        value
+            .get("coordinatorProcess")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?,
     );
+    view.tool_calls = list(&value, "toolCalls")?;
     Ok(view)
 }
 
@@ -347,7 +367,6 @@ where
     let mut resync = false;
     loop {
         match receive_response(response_rx).await? {
-            TuiResponse::ToolActivityChanged { activity, .. } => update_tool_activity(&mut view.tool_requests, activity),
             TuiResponse::ProcessChanged { process, .. } => {
                 update_process(&mut view.processes, process)
             }
@@ -362,12 +381,10 @@ where
                 runs,
                 activities,
                 attempts,
-                flow_runs,
                 coordinator_process,
-                tool_requests,
                 ..
             } if request_id == first_id => {
-                view.apply_snapshot(processes, runs, activities, attempts, flow_runs, coordinator_process, tool_requests);
+                view.apply_snapshot(processes, runs, activities, attempts, coordinator_process);
                 return Ok(resync);
             }
             TuiResponse::Error { code, message, .. } => {
@@ -480,18 +497,17 @@ where
                         return Err("the supervisor control channel closed".into());
                     };
                     match response {
-                        TuiResponse::ToolActivityChanged { activity, .. } => update_tool_activity(&mut view.tool_requests, activity),
                         TuiResponse::ProcessChanged { process, .. } => update_process(&mut view.processes, process),
                         TuiResponse::ProcessRemoved { process_id, .. } => view.processes.retain(|process| process.process_id != process_id),
                         TuiResponse::ResyncRequired { .. } => {
                             resync_after_pending = true;
                             view.notice = "Supervisor event stream requested a process-list resync.".into();
                         }
-                        TuiResponse::Snapshot { request_id, processes, runs, activities, attempts, flow_runs, coordinator_process, tool_requests, .. }
-                        | TuiResponse::Processes { request_id, processes, runs, activities, attempts, flow_runs, coordinator_process, tool_requests, .. } => {
+                        TuiResponse::Snapshot { request_id, processes, runs, activities, attempts, coordinator_process, .. }
+                        | TuiResponse::Processes { request_id, processes, runs, activities, attempts, coordinator_process, .. } => {
                             if let Some((expected, action)) = pending {
                                 if request_id == expected && action == PendingAction::List {
-                                    view.apply_snapshot(processes, runs, activities, attempts, flow_runs, coordinator_process, tool_requests);
+                                    view.apply_snapshot(processes, runs, activities, attempts, coordinator_process);
                                     pending = None;
                                     resync_after_pending = false;
                                     if service_stale {
@@ -614,7 +630,13 @@ fn handle_key(view: &mut View, key: KeyEvent, request_pending: bool) -> KeyOutco
         KeyCode::Esc if view.detail => view.detail = false,
         KeyCode::Esc => return KeyOutcome::Quit,
         KeyCode::Char('j') | KeyCode::Down => {
-            view.selected = (view.selected + 1).min(view.processes.iter().filter(|process| process.alive).count().saturating_sub(1));
+            view.selected = (view.selected + 1).min(
+                view.processes
+                    .iter()
+                    .filter(|process| process.alive)
+                    .count()
+                    .saturating_sub(1),
+            );
             view.detail = false;
         }
         KeyCode::Char('k') | KeyCode::Up => {
@@ -675,7 +697,9 @@ fn display_order(processes: &[TuiProcess]) -> Vec<usize> {
             .filter(|(parent_index, parent)| {
                 *parent_index != child_index
                     && parent.pid == parent_pid
-                    && parent.start_time_ticks.is_some_and(|start| start < child_start)
+                    && parent
+                        .start_time_ticks
+                        .is_some_and(|start| start < child_start)
             })
             .max_by_key(|(_, parent)| parent.start_time_ticks)
             .map(|(parent_index, _)| parent_index);
@@ -727,11 +751,16 @@ fn process_depth(index: usize, processes: &[TuiProcess]) -> usize {
         .iter()
         .filter(|parent| {
             parent.pid == parent_pid
-                && parent.start_time_ticks.is_some_and(|start| start < child_start)
+                && parent
+                    .start_time_ticks
+                    .is_some_and(|start| start < child_start)
         })
         .max_by_key(|parent| parent.start_time_ticks)
         .map(|parent| {
-            let parent_index = processes.iter().position(|candidate| std::ptr::eq(candidate, parent)).unwrap_or(index);
+            let parent_index = processes
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, parent))
+                .unwrap_or(index);
             1 + process_depth(parent_index, processes)
         })
         .unwrap_or(0)
@@ -761,7 +790,11 @@ fn dim(text: String) -> Span<'static> {
 
 /// Draws the whole screen for `view`.
 fn render(frame: &mut Frame, view: &View) {
-    let live_process_count = view.processes.iter().filter(|process| process.alive).count();
+    let live_process_count = view
+        .processes
+        .iter()
+        .filter(|process| process.alive)
+        .count();
     let process_rows = live_process_count.clamp(1, 12) as u16;
     let [header, processes, work, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -776,10 +809,9 @@ fn render(frame: &mut Frame, view: &View) {
         Line::from(vec![
             " Agent Supervisor ".bold().fg(Color::Black).bg(ACCENT),
             dim(format!(
-                "  {} run(s) · {} active process(es) · {} FlowRun(s) · refreshing every second",
+                "  {} run(s) · {} active process(es) · refreshing every second",
                 view.runs.len(),
-                alive,
-                view.flow_runs.len()
+                alive
             )),
         ]),
         header,
@@ -826,7 +858,11 @@ fn render_processes(frame: &mut Frame, view: &View, area: Rect) {
             )
         })
         .unwrap_or_else(|| "service identity unavailable: protocol did not provide it".into());
-    let live_process_count = view.processes.iter().filter(|process| process.alive).count();
+    let live_process_count = view
+        .processes
+        .iter()
+        .filter(|process| process.alive)
+        .count();
     let title = format!("managed OS processes ({live_process_count}) · {root}");
     if live_process_count == 0 {
         frame.render_widget(
@@ -855,7 +891,12 @@ fn render_processes(frame: &mut Frame, view: &View, area: Rect) {
             } else {
                 "managed"
             };
-            let tree_label = format!("{}{} · {}", "  ".repeat(process_depth(index, &view.processes)), role, command);
+            let tree_label = format!(
+                "{}{} · {}",
+                "  ".repeat(process_depth(index, &view.processes)),
+                role,
+                command
+            );
             Row::new(vec![
                 Cell::from(format!("{:>2}", position + 1)),
                 Cell::from(state_span(if process.alive { "running" } else { "exited" })),
@@ -892,35 +933,52 @@ fn run_is_terminal(run: &TuiRun) -> bool {
     matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled")
 }
 
-/// The runs, their activities and attempts, and the Supervisor FlowRuns.
+/// The runs, their activities and attempts.
 fn work_lines(view: &View) -> Vec<Line<'static>> {
     let heading = |text: &str| Line::from(text.to_owned()).bold().fg(ACCENT);
     let mut lines = vec![
         heading("Coordinated work"),
-        Line::from(dim("  FlowRun/task/attempt IDs are context. Tool calls are activities, not OS processes.".into())),
+        Line::from(dim(
+            "  Project, task and attempt IDs are context labels the host supplies.".into(),
+        )),
     ];
-    if let Some(limitation) = view.coordinator_process.as_ref().and_then(|process| process.identity_limitation.as_deref()) {
-        lines.push(Line::from(dim(format!("  Coordinator identity limitation: {}", sanitize(limitation, 120)))));
+    if let Some(limitation) = view
+        .coordinator_process
+        .as_ref()
+        .and_then(|process| process.identity_limitation.as_deref())
+    {
+        lines.push(Line::from(dim(format!(
+            "  Coordinator identity limitation: {}",
+            sanitize(limitation, 120)
+        ))));
     } else if view.coordinator_process.is_none() {
         lines.push(Line::from(dim("  Coordinator identity limitation: this protocol connection did not provide the service process identity.".into())));
-    }
-    if view.tool_requests.is_empty() {
-        lines.push(Line::from(dim("  No tool requests are recorded.".into())));
     }
     if view.runs.is_empty() {
         lines.push(Line::from(
             dim("  No runs are currently registered.".into()),
         ));
     }
-    let mut active_runs = view.runs.iter().filter(|run| !run_is_terminal(run)).collect::<Vec<_>>();
-    let mut recent_runs = view.runs.iter().filter(|run| run_is_terminal(run)).collect::<Vec<_>>();
+    let mut active_runs = view
+        .runs
+        .iter()
+        .filter(|run| !run_is_terminal(run))
+        .collect::<Vec<_>>();
+    let mut recent_runs = view
+        .runs
+        .iter()
+        .filter(|run| run_is_terminal(run))
+        .collect::<Vec<_>>();
     recent_runs.sort_by_key(|run| std::cmp::Reverse(run.updated_at_ms));
 
     lines.push(heading("Active and nonterminal runs"));
     if active_runs.is_empty() {
         lines.push(Line::from(dim("  No active or nonterminal runs.".into())));
     }
-    let ordered_runs = active_runs.drain(..).chain(recent_runs.iter().copied()).collect::<Vec<_>>();
+    let ordered_runs = active_runs
+        .drain(..)
+        .chain(recent_runs.iter().copied())
+        .collect::<Vec<_>>();
     let mut history_heading_written = false;
     for run in ordered_runs {
         if run_is_terminal(run) && !history_heading_written {
@@ -953,7 +1011,7 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
             Span::raw(" · "),
             state_span(&run.status),
             dim(format!(
-                " · project {} · FlowRun {} · task {}",
+                " · project {} · flow run {} · task {}",
                 sanitize(field(&run.context, "projectId").unwrap_or("-"), 64),
                 sanitize(field(&run.context, "flowRunId").unwrap_or("-"), 80),
                 sanitize(field(&run.context, "taskId").unwrap_or("-"), 80)
@@ -965,7 +1023,10 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
         ))));
         for activity in view.activities.iter().filter(|a| a.run_id == run.run_id) {
             lines.push(Line::from(vec![
-                Span::raw(format!("    logical activity {} · ", sanitize(&activity.kind, 48))),
+                Span::raw(format!(
+                    "    logical activity {} · ",
+                    sanitize(&activity.kind, 48)
+                )),
                 state_span(&activity.status),
                 Span::raw(" · health "),
                 state_span(&activity.health),
@@ -1013,18 +1074,29 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
                         sanitize(&evidence, 96)
                     )),
                 ]));
-                for tool in view.tool_requests.iter().filter(|tool| tool.attempt_id == attempt.attempt_id && tool.generation == attempt.generation) {
-                    lines.push(Line::from(format!("        tool {} · {} · request {} · FlowRun {} task {}", sanitize(&tool.tool_name, 36), sanitize(&tool.status, 20), sanitize(&tool.request_id, 80), sanitize(&tool.flow_id, 48), sanitize(&tool.task_id, 48))));
+                for call in view
+                    .tool_calls
+                    .iter()
+                    .filter(|call| call_belongs_to(call, attempt))
+                {
+                    lines.push(tool_call_line("        ", call));
                 }
                 // Processes the Supervisor still reports are listed; those
                 // whose details are gone (they exited) become one count line.
                 let mut gone = 0usize;
                 for process_id in &attempt.process_ids {
-                    match view.processes.iter().find(|process| &process.process_id == process_id) {
+                    match view
+                        .processes
+                        .iter()
+                        .find(|process| &process.process_id == process_id)
+                    {
                         Some(process) => lines.push(Line::from(dim(format!(
                             "        process {} · {}",
                             sanitize(process_id, 96),
-                            sanitize(process.framework.as_deref().unwrap_or("framework unknown"), 40)
+                            sanitize(
+                                process.framework.as_deref().unwrap_or("framework unknown"),
+                                40
+                            )
                         )))),
                         None => gone += 1,
                     }
@@ -1039,147 +1111,41 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
         }
     }
 
-    lines.push(Line::default());
-    lines.push(heading("Supervisor FlowRuns"));
-    if view.flow_runs.is_empty() {
-        lines.push(Line::from(dim(
-            "  No FlowRuns are currently registered.".into()
-        )));
-    }
-    for tool in view.tool_requests.iter().filter(|tool| !view.attempts.iter().any(|attempt| attempt.attempt_id == tool.attempt_id && attempt.generation == tool.generation && view.activities.iter().any(|activity| activity.activity_id == attempt.activity_id && view.runs.iter().any(|run| run.run_id == activity.run_id)))) {
-        lines.push(Line::from(format!("  tool activity · {} · request {} · attempt {} gen {} (attempt record unavailable) · FlowRun {} task {}", sanitize(&tool.tool_name, 36), sanitize(&tool.request_id, 80), sanitize(&tool.attempt_id, 64), tool.generation, sanitize(&tool.flow_id, 48), sanitize(&tool.task_id, 48))));
-    }
-    for flow in &view.flow_runs {
-        let pending_sync = flow
-            .get("pendingSync")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(
-                    "  FlowRun {}",
-                    sanitize(field(flow, "flowId").unwrap_or("unknown"), 96)
-                ),
-                Style::default().bold(),
-            ),
-            dim(format!(
-                " · board {} · revision {} · ",
-                sanitize(field(flow, "boardId").unwrap_or("unknown"), 96),
-                flow.get("flowRevision")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default()
-            )),
-            if pending_sync {
-                Span::styled("Flowboard sync pending", Style::default().fg(Color::Yellow))
-            } else {
-                Span::styled("Flowboard synchronized", Style::default().fg(Color::Green))
-            },
-        ]));
-        // A closed FlowRun is history: say how it ended instead of listing its
-        // tasks as if they were still in progress.
-        if flow.get("completed").and_then(serde_json::Value::as_bool) == Some(true) {
-            let tasks = flow
-                .get("tasks")
-                .and_then(serde_json::Value::as_object)
-                .map_or(0, |tasks| tasks.len());
-            lines.push(Line::from(match field(flow, "abandonedReason") {
-                Some(reason) => vec![
-                    Span::styled("    abandoned", Style::default().fg(Color::Yellow)),
-                    dim(format!(
-                        " · {} · {tasks} task(s) kept as a record",
-                        sanitize(reason, 120)
-                    )),
-                ],
-                None => vec![
-                    Span::styled("    completed", Style::default().fg(Color::Green)),
-                    dim(format!(" · {tasks} task(s)")),
-                ],
-            }));
-            continue;
-        }
-        if let Some(tasks) = flow.get("tasks").and_then(serde_json::Value::as_object) {
-            for (task_id, task) in tasks {
-                let state = field(task, "state").unwrap_or("unknown");
-                lines.push(Line::from(vec![
-                    Span::raw(format!(
-                        "    {} · ",
-                        sanitize(field(task, "title").unwrap_or(task_id), 72)
-                    )),
-                    state_span(state),
-                    dim(format!(
-                        " · waiting {}",
-                        sanitize(field(task, "waitingReason").unwrap_or("-"), 72)
-                    )),
-                ]));
-                lines.push(Line::from(dim(format!(
-                    "      task {} · post {}",
-                    sanitize(task_id, 96),
-                    sanitize(field(task, "postId").unwrap_or("unknown"), 96)
-                ))));
-                if let Some(attempt_id) = field(task, "attemptId") {
-                    lines.push(Line::from(dim(format!(
-                        "      attempt {} · generation {}",
-                        sanitize(attempt_id, 96),
-                        task.get("generation")
-                            .and_then(serde_json::Value::as_u64)
-                            .map(|value| value.to_string())
-                            .unwrap_or_else(|| "unknown".into())
-                    ))));
-                }
-                if let Some(process_id) = field(task, "processId") {
-                    lines.push(Line::from(dim(format!(
-                        "      process {}",
-                        sanitize(process_id, 96)
-                    ))));
-                }
-                if let Some(runtime_run_id) = field(task, "runtimeRunId") {
-                    lines.push(Line::from(dim(format!(
-                        "      runtime {}",
-                        sanitize(runtime_run_id, 96)
-                    ))));
-                }
-                if task
-                    .get("cancelRequested")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
-                {
-                    lines.push(Line::from(Span::styled(
-                        "      cancellation requested · awaiting worker outcome",
-                        Style::default().fg(Color::Yellow),
-                    )));
-                } else if state == "cancelled" {
-                    lines.push(Line::from(dim(
-                        "      cancellation confirmed by worker outcome".into(),
-                    )));
-                }
-                if let Some(outcome) = task.get("lastOutcome") {
-                    let reason = field(outcome, "reason").unwrap_or("");
-                    lines.push(Line::from(vec![
-                        Span::raw("      outcome "),
-                        state_span(field(outcome, "status").unwrap_or("unknown")),
-                        dim(if reason.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", sanitize(reason, 72))
-                        }),
-                    ]));
-                    if let Some(evidence) = outcome.get("evidence") {
-                        lines.push(Line::from(dim(format!(
-                            "      evidence {}",
-                            display_value(evidence, 120)
-                        ))));
-                    }
-                }
-            }
-        }
-        if let Some(error) = field(flow, "syncError") {
-            lines.push(Line::from(Span::styled(
-                format!("    Flowboard sync error: {}", sanitize(error, 100)),
-                Style::default().fg(Color::Red),
-            )));
+    let orphans = view
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            !view
+                .attempts
+                .iter()
+                .any(|attempt| call_belongs_to(call, attempt))
+        })
+        .collect::<Vec<_>>();
+    if !orphans.is_empty() {
+        lines.push(Line::default());
+        lines.push(heading("Tool calls without an attempt record"));
+        for call in orphans {
+            lines.push(tool_call_line(
+                &format!("  attempt {} · ", sanitize(&call.attempt_id, 64)),
+                call,
+            ));
         }
     }
     lines
+}
+
+fn call_belongs_to(call: &ToolCall, attempt: &TuiAttempt) -> bool {
+    call.attempt_id == attempt.attempt_id
+        && call
+            .generation
+            .is_none_or(|generation| generation == attempt.generation)
+}
+
+fn tool_call_line(prefix: &str, call: &ToolCall) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(format!("{prefix}tool {} · ", sanitize(&call.tool_name, 48))),
+        state_span(&call.status),
+    ])
 }
 
 fn render_work(frame: &mut Frame, view: &View, area: Rect) {
@@ -1188,9 +1154,9 @@ fn render_work(frame: &mut Frame, view: &View, area: Rect) {
     let max_scroll = (lines.len() as u16).saturating_sub(visible);
     let scroll = view.scroll.min(max_scroll);
     let title = if max_scroll > 0 {
-        format!("Runs and FlowRuns · PgUp/PgDn to scroll ({scroll}/{max_scroll})")
+        format!("Runs · PgUp/PgDn to scroll ({scroll}/{max_scroll})")
     } else {
-        "Runs and FlowRuns".to_owned()
+        "Runs".to_owned()
     };
     frame.render_widget(
         Paragraph::new(lines)
@@ -1244,8 +1210,20 @@ fn render_detail(frame: &mut Frame, process: &TuiProcess) {
     let lines = vec![
         row("supervisor ID", &process.process_id),
         row("OS PID", &process.pid.to_string()),
-        row("OS parent PID", &process.parent_process_id.map(|pid| pid.to_string()).unwrap_or_else(|| "unknown".into())),
-        row("start time", &process.start_time_ticks.map(|ticks| ticks.to_string()).unwrap_or_else(|| "unknown".into())),
+        row(
+            "OS parent PID",
+            &process
+                .parent_process_id
+                .map(|pid| pid.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+        ),
+        row(
+            "start time",
+            &process
+                .start_time_ticks
+                .map(|ticks| ticks.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+        ),
         row("state", if process.alive { "running" } else { "exited" }),
         row(
             "executable",
@@ -1254,7 +1232,10 @@ fn render_detail(frame: &mut Frame, process: &TuiProcess) {
         row("framework", process.framework.as_deref().unwrap_or(missing)),
         row("run label", process.run_label.as_deref().unwrap_or(missing)),
         row("project", process.project_id.as_deref().unwrap_or(missing)),
-        row("FlowRun", process.flow_run_id.as_deref().unwrap_or(missing)),
+        row(
+            "flow run",
+            process.flow_run_id.as_deref().unwrap_or(missing),
+        ),
         row("task", process.task_id.as_deref().unwrap_or(missing)),
         row("task post", process.post_id.as_deref().unwrap_or(missing)),
         row("worker", process.worker_id.as_deref().unwrap_or(missing)),
@@ -1306,7 +1287,7 @@ fn render_help(frame: &mut Frame, can_control: bool) {
         Line::from(" j / ↓      select the next process"),
         Line::from(" k / ↑      select the previous process"),
         Line::from(" i / Enter  show or hide process details"),
-        Line::from(" PgDn/PgUp  scroll runs and FlowRuns"),
+        Line::from(" PgDn/PgUp  scroll runs"),
         Line::from(" r          refresh the process list"),
     ];
     if can_control {
@@ -1508,13 +1489,6 @@ async fn receive_response(
         .ok_or_else(|| "the supervisor control channel closed".into())
 }
 
-fn update_tool_activity(activities: &mut Vec<TuiToolActivity>, activity: TuiToolActivity) {
-    if let Some(existing) = activities.iter_mut().find(|existing| existing.attempt_id == activity.attempt_id && existing.generation == activity.generation && existing.request_id == activity.request_id) {
-        let next = TuiToolActivity { flow_id: if activity.flow_id.is_empty() { existing.flow_id.clone() } else { activity.flow_id }, task_id: if activity.task_id.is_empty() { existing.task_id.clone() } else { activity.task_id }, tool_name: if activity.tool_name.is_empty() { existing.tool_name.clone() } else { activity.tool_name }, ..activity };
-        *existing = next;
-    } else { activities.push(activity); }
-}
-
 fn update_process(processes: &mut Vec<TuiProcess>, process: TuiProcess) {
     if let Some(existing) = processes
         .iter_mut()
@@ -1530,7 +1504,6 @@ fn update_process(processes: &mut Vec<TuiProcess>, process: TuiProcess) {
 #[cfg(test)]
 fn apply_event(processes: &mut Vec<TuiProcess>, response: TuiResponse) -> Option<bool> {
     match response {
-        TuiResponse::ToolActivityChanged { .. } => Some(false),
         TuiResponse::ProcessChanged { process, .. } => {
             update_process(processes, process);
             Some(false)

@@ -5,7 +5,7 @@ Create an `AgentRun` through `Supervisor.start_agent_run()` for each framework
 call. The supervisor tracks that run's tools and can also own background jobs
 that continue between calls. The framework still runs the agent and makes
 model requests; Agent Supervisor does not sandbox Python code or model calls.
-When a host starts a process for a Flowboard task, it can pass optional
+When a host starts a process for one of its own tasks, it can pass optional
 `project_id`, `flow_run_id`, `task_id`, `post_id`, `worker_id`, and
 `runtime_run_id` values to `Supervisor.start()`, `Supervisor.start_background()`,
 or `AgentRun.start()`. These trusted host values remain distinct from

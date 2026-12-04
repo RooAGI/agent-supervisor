@@ -7,8 +7,6 @@ export type ExecutionStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'c
 export type ActivityStatus = 'queued' | 'running' | 'waitingForInput' | 'waitingForApproval' | 'succeeded' | 'failed' | 'cancelled' | 'timedOut' | 'blocked' | 'unknown'
 export type Health = 'unknown' | 'healthy' | 'stale'
 export type CancellationState = 'none' | 'requested' | 'delivered' | 'completed' | 'failed'
-export type ApprovalRequestState = 'pending' | 'approved' | 'denied' | 'timedOut' | 'cancelled' | 'interrupted'
-export type WorkerToolRequestState = 'pending' | 'claimed' | 'completed' | 'failed' | 'timedOut' | 'cancelled' | 'interrupted' | 'unknown'
 export interface SupervisorMetadata {
   framework?: string
   runLabel?: string
@@ -54,50 +52,9 @@ export interface ServiceProcessRecord {
   processId: string; runId: string | null; attemptId: string | null; alive: boolean
   exitStatus: string | null; revision: number; updatedAtMs: number
 }
-export interface ServiceFlowTaskRecord {
-  taskId: string; postId: string; title: string; stageId: string | null; state: string; waitingReason: string | null
-  attemptId: string | null; generation: number | null; lastSourceCursor: number
-  attemptsStarted: number; dispatchId: string | null; dispatchPending: boolean
-  cancelRequested?: boolean
-  runtimeRunId: string | null; processId: string | null; lastOutcome: ServiceFlowAttemptOutcome | null
-  supervisorRunId?: string | null; supervisorActivityId?: string | null
-}
-export interface ServiceFlowRunRecord {
-  flowId: string; boardId: string; coordinatorId: string; coordinatorFence: number
-  flowRevision: number; currentStage: string | null; stageTransitions: Record<string, string[]>; waitingReason: string | null; completed: boolean; maxAttempts: number; sourceCursor: number
-  /** Set when the FlowRun was abandoned rather than completed. */
-  abandonedReason?: string
-  tasks: Record<string, ServiceFlowTaskRecord>; pendingSync: boolean; syncError: string | null
-}
-export interface ServiceFlowTaskProjection {
-  taskId: string; postId: string; title: string; stageId?: string | null; dependencies: string[]; assignee: string | null
-  state: string; waitingReason: string | null; attemptId: string | null
-  generation: number | null; lastSourceCursor: number
-}
-export interface ServiceFlowRunProjection {
-  flowId: string; boardId: string; flowRevision: number; currentStage?: string | null
-  stageTransitions?: Record<string, string[]>; maxAttempts?: number
-  tasks: ServiceFlowTaskProjection[]
-}
-export interface ServiceApprovalRequestRecord {
-  attemptId: string; generation: number; requestId: string; flowId: string; taskId: string; postId: string
-  kind: string; reason: string | null; payload: unknown | null; state: ApprovalRequestState
-  requestedAtMs: number; deadlineAtMs: number; resolutionId: string | null; grant: 'once' | 'session' | null
-  resolutionReason: string | null; payloadRedacted?: boolean
-}
-export interface ServiceWorkerToolRequestRecord {
-  attemptId: string; generation: number; requestId: string; flowId: string; taskId: string; postId: string
-  coordinatorFence: number; toolName: string; arguments: unknown | null; state: WorkerToolRequestState
-  requestedAtMs: number; deadlineAtMs: number; claimId: string | null; resolutionId: string | null
-  result: unknown | null; error: string | null; argumentsRedacted?: boolean; resultRedacted?: boolean
-}
 export interface SupervisorServiceSnapshot {
   managerId: string; epoch: string; cursor: number; counts: ServiceCounts
   runs: ServiceRunRecord[]; activities: ServiceActivityRecord[]; attempts: ServiceAttemptRecord[]; processes: ServiceProcessRecord[]
-  flowRuns?: ServiceFlowRunRecord[]
-  workflowDispatchConfigured?: boolean
-  approvals?: ServiceApprovalRequestRecord[]
-  toolRequests?: ServiceWorkerToolRequestRecord[]
 }
 export interface CoordinatorEvent {
   sequence: number; cursor: number; epoch: string; kind: string; runId?: string; activityId?: string
@@ -105,10 +62,6 @@ export interface CoordinatorEvent {
 }
 export interface SubscriptionStart {
   epoch: string; cursor: number; resyncRequired: boolean; events: CoordinatorEvent[]; snapshot?: SupervisorServiceSnapshot
-}
-export interface ServiceFlowAttemptOutcome {
-  attemptId: string; generation: number; sourceCursor: number; status: ExecutionStatus
-  reason: string | null; workflowCancelRequested: boolean; retryable: boolean; evidence?: unknown
 }
 export interface RegisteredAttempt {
   attemptId: string; generation: number; reporterToken: string; cancelToken: string
@@ -144,24 +97,6 @@ export class SupervisorClient extends EventEmitter {
   setWaiting(options: { activityId: string; reason?: string; status?: 'waitingForInput' | 'waitingForApproval' }): Promise<ServiceActivityRecord>
   setRunStatus(options: { runId: string; status: ExecutionStatus }): Promise<ServiceRunRecord>
   setActivityTimeout(options: { activityId: string; timeoutMs: number }): Promise<{ type: 'activityTimeoutSet'; activityId: string; timeoutMs: number }>
-  registerFlowRun(options: { projection: ServiceFlowRunProjection; coordinatorId?: string; invocations?: Record<string, unknown> }): Promise<ServiceFlowRunRecord>
-  updateFlowInvocations(options: { flowId: string; invocations: Record<string, unknown>; fence: number }): Promise<{ flowId: string; count: number }>
-  claimFlowRun(options: { flowId: string; coordinatorId?: string; expectedFence: number }): Promise<ServiceFlowRunRecord>
-  advanceFlowStage(options: { flowId: string; expectedStage: string; nextStage: string; expectedFlowRevision: number; fence: number }): Promise<ServiceFlowRunRecord>
-  completeFlowRun(options: { flowId: string; expectedStage: string; expectedFlowRevision: number; evidence: unknown; fence: number }): Promise<ServiceFlowRunRecord>
-  /** Closes a claimed FlowRun without finishing its tasks; `reason` is recorded on it. */
-  abandonFlowRun(options: { flowId: string; reason: string; fence: number }): Promise<ServiceFlowRunRecord>
-  listPendingApprovals(): Promise<ServiceApprovalRequestRecord[]>
-  waitApproval(options: { attemptId: string; generation: number; approvalRequestId: string }): Promise<ServiceApprovalRequestRecord>
-  resolveApproval(options: { attemptId: string; generation: number; approvalRequestId: string; resolutionId: string; decision: 'approved' | 'denied'; grant?: 'once' | 'session'; fence: number }): Promise<ServiceApprovalRequestRecord>
-  listPendingToolRequests(): Promise<ServiceWorkerToolRequestRecord[]>
-  claimToolRequest(options: { attemptId: string; generation: number; requestId: string; claimId: string; fence: number }): Promise<ServiceWorkerToolRequestRecord>
-  waitToolRequest(options: { attemptId: string; generation: number; requestId: string }): Promise<ServiceWorkerToolRequestRecord>
-  resolveToolRequest(options: { attemptId: string; generation: number; requestId: string; claimId: string; resolutionId: string; result?: unknown; error?: string; fence: number }): Promise<ServiceWorkerToolRequestRecord>
-  bindFlowAttempt(options: { flowId: string; taskId: string; attemptId: string; generation: number; sourceCursor: number; fence: number }): Promise<ServiceFlowRunRecord>
-  reconcileFlowAttempt(options: { flowId: string; taskId: string; outcome: { attemptId: string; generation: number; sourceCursor: number; status: ExecutionStatus; reason?: string | null; workflowCancelRequested?: boolean; retryable?: boolean }; fence: number }): Promise<ServiceFlowRunRecord>
-  applyFlowReview(options: { flowId: string; taskId: string; flowRevision: number; evidence: unknown; fence: number }): Promise<ServiceFlowRunRecord>
-  cancelFlowTask(options: { flowId: string; taskId: string; attemptId: string; generation: number; fence: number }): Promise<ServiceFlowRunRecord>
   cancelAttempt(options: { attemptId: string; generation: number }): Promise<{ attemptId: string; cancellation: CancellationState }>
   shutdown(graceMs?: number): Promise<{ reaped: number }>
   report(options: { attemptId: string; generation: number; status: ExecutionStatus; detail?: unknown }): Promise<{ attemptId: string; revision: number }>
