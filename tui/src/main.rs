@@ -1075,6 +1075,28 @@ fn work_lines(view: &View) -> Vec<Line<'static>> {
                 Span::styled("Flowboard synchronized", Style::default().fg(Color::Green))
             },
         ]));
+        // A closed FlowRun is history: say how it ended instead of listing its
+        // tasks as if they were still in progress.
+        if flow.get("completed").and_then(serde_json::Value::as_bool) == Some(true) {
+            let tasks = flow
+                .get("tasks")
+                .and_then(serde_json::Value::as_object)
+                .map_or(0, |tasks| tasks.len());
+            lines.push(Line::from(match field(flow, "abandonedReason") {
+                Some(reason) => vec![
+                    Span::styled("    abandoned", Style::default().fg(Color::Yellow)),
+                    dim(format!(
+                        " · {} · {tasks} task(s) kept as a record",
+                        sanitize(reason, 120)
+                    )),
+                ],
+                None => vec![
+                    Span::styled("    completed", Style::default().fg(Color::Green)),
+                    dim(format!(" · {tasks} task(s)")),
+                ],
+            }));
+            continue;
+        }
         if let Some(tasks) = flow.get("tasks").and_then(serde_json::Value::as_object) {
             for (task_id, task) in tasks {
                 let state = field(task, "state").unwrap_or("unknown");

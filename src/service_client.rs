@@ -227,6 +227,9 @@ pub struct ServiceFlowRunRecord {
     pub waiting_reason: Option<String>,
     #[serde(default)]
     pub completed: bool,
+    /// Set when the FlowRun was abandoned rather than completed.
+    #[serde(default)]
+    pub abandoned_reason: Option<String>,
     pub max_attempts: u32,
     pub source_cursor: u64,
     pub tasks: BTreeMap<String, ServiceFlowTaskRecord>,
@@ -697,6 +700,23 @@ impl SupervisorServiceClient {
                 "type":"completeFlowRun","flowId":flow_id,
                 "expectedStage":expected_stage,"expectedFlowRevision":expected_flow_revision,
                 "evidence":evidence,"fence":fence,
+            }))
+            .await?,
+        )
+    }
+
+    /// Closes a claimed FlowRun without finishing its tasks; `reason` is
+    /// recorded on it.
+    pub async fn abandon_flow_run(
+        &self,
+        flow_id: &str,
+        reason: &str,
+        fence: u64,
+    ) -> Result<ServiceFlowRunRecord, ServiceClientError> {
+        self.require(ServiceRole::Control, "abandon FlowRuns")?;
+        flow_run_response(
+            self.request(json!({
+                "type":"abandonFlowRun","flowId":flow_id,"reason":reason,"fence":fence,
             }))
             .await?,
         )

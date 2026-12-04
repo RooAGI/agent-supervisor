@@ -398,6 +398,28 @@ fn flowrun_view_reports_confirmed_cancellation_from_terminal_worker_state() {
 }
 
 #[test]
+fn a_closed_flowrun_says_how_it_ended_instead_of_listing_its_tasks() {
+    let view = View {
+        flow_runs: vec![
+            json!({
+                "flowId":"flow-abandoned", "boardId":"board-1", "pendingSync":false,
+                "completed":true, "abandonedReason":"owner moved on",
+                "tasks":{"task-1":{"postId":"post-1","title":"Stuck task","state":"blocked"}}
+            }),
+            json!({
+                "flowId":"flow-done", "boardId":"board-1", "pendingSync":false, "completed":true,
+                "tasks":{"task-2":{"postId":"post-2","title":"Done task","state":"completed"}}
+            }),
+        ],
+        ..View::default()
+    };
+    let text = screen(&view, WIDE);
+    assert!(text.contains("abandoned · owner moved on · 1 task(s) kept as a record"), "{text}");
+    assert!(text.contains("completed · 1 task(s)"), "{text}");
+    assert!(!text.contains("Stuck task") && !text.contains("Done task"), "{text}");
+}
+
+#[test]
 fn a_long_runs_panel_scrolls_and_says_so() {
     let mut view = flowrun_view();
     let text = screen(&view, (120, 20));

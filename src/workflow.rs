@@ -101,6 +101,10 @@ pub(crate) struct FlowRunWorkflowState {
     pub waiting_reason: Option<String>,
     #[serde(default)]
     pub completed: bool,
+    /// Why the FlowRun was closed without finishing its tasks; set only by
+    /// `abandon_flowrun`. An abandoned FlowRun is also `completed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned_reason: Option<String>,
     pub max_attempts: u32,
     pub source_cursor: u64,
     pub tasks: BTreeMap<String, WorkflowTask>,
@@ -356,6 +360,7 @@ impl FlowRunWorkflowState {
             stage_transitions,
             waiting_reason: None,
             completed: false,
+            abandoned_reason: None,
             max_attempts: projection.max_attempts.max(1),
             source_cursor: 0,
             tasks,
@@ -445,6 +450,48 @@ impl FlowRunWorkflowState {
                 "toStage": next_stage,
                 "summary": format!("Supervisor advanced FlowRun stage to {next_stage}")
             }),
+        );
+        Ok(())
+    }
+
+    /// Closes a FlowRun its owner gave up on, whatever state its tasks are in,
+    /// so it stops counting as active and no longer keeps its runs from being
+    /// pruned. The tasks keep their states as a record. A task with an attempt
+    /// in flight must be cancelled first. Abandoning again with the same fence
+    /// is a no-op; a FlowRun that completed normally cannot be abandoned.
+    pub(crate) fn abandon_flowrun(
+        &mut self,
+        reason: String,
+        fence: u64,
+    ) -> Result<(), WorkflowError> {
+        self.check_fence(fence)?;
+        if self.completed {
+            return if self.abandoned_reason.is_some() {
+                Ok(())
+            } else {
+                Err(WorkflowError::NotReady)
+            };
+        }
+        if self.tasks.values().any(|task| {
+            task.dispatch_pending
+                || matches!(
+                    task.state,
+                    WorkflowTaskState::Assigned
+                        | WorkflowTaskState::Running
+                        | WorkflowTaskState::WaitingForApproval
+                )
+        }) {
+            return Err(WorkflowError::NotReady);
+        }
+        self.completed = true;
+        self.waiting_reason = None;
+        self.abandoned_reason = Some(reason.clone());
+        self.enqueue(
+            "flowrun_abandoned",
+            None,
+            None,
+            None,
+            json!({"reason": reason, "summary": "The FlowRun's owner closed it without finishing its tasks"}),
         );
         Ok(())
     }
@@ -1826,6 +1873,59 @@ mod tests {
     fn state() -> FlowRunWorkflowState {
         FlowRunWorkflowState::from_projection(projection(), "supervisor-1".to_owned(), 0)
             .expect("valid projection")
+    }
+
+    // Found live 2026-12-03: eight FlowRuns from a design Desktop had dropped stayed
+    // open for weeks, with waiting and blocked tasks no one would finish, and kept
+    // their runs from being pruned. Completing needs every task done; abandoning
+    // closes such a FlowRun and records why.
+    #[test]
+    fn an_abandoned_flowrun_is_closed_with_its_reason_and_tasks_kept() {
+        let mut flow = state();
+        flow.tasks.get_mut("a").unwrap().state = WorkflowTaskState::Blocked;
+        let fence = flow
+            .claim("desktop".into(), flow.coordinator_fence)
+            .unwrap();
+        assert!(matches!(
+            flow.abandon_flowrun("owner gave up".into(), fence - 1),
+            Err(WorkflowError::FenceMismatch)
+        ));
+        flow.abandon_flowrun("owner gave up".into(), fence).unwrap();
+        assert!(flow.completed);
+        assert_eq!(flow.abandoned_reason.as_deref(), Some("owner gave up"));
+        assert_eq!(flow.tasks["a"].state, WorkflowTaskState::Blocked);
+        assert_eq!(flow.outbox.back().unwrap().kind, "flowrun_abandoned");
+        flow.abandon_flowrun("again".into(), fence).unwrap();
+        assert_eq!(
+            flow.abandoned_reason.as_deref(),
+            Some("owner gave up"),
+            "a repeat is a no-op"
+        );
+    }
+
+    #[test]
+    fn a_flowrun_with_an_attempt_in_flight_or_already_complete_is_not_abandoned() {
+        let mut flow = state();
+        let fence = flow
+            .claim("desktop".into(), flow.coordinator_fence)
+            .unwrap();
+        flow.tasks.get_mut("a").unwrap().state = WorkflowTaskState::Running;
+        assert!(matches!(
+            flow.abandon_flowrun("too soon".into(), fence),
+            Err(WorkflowError::NotReady)
+        ));
+        assert!(!flow.completed);
+
+        let mut done = state();
+        let fence = done
+            .claim("desktop".into(), done.coordinator_fence)
+            .unwrap();
+        done.completed = true;
+        assert!(matches!(
+            done.abandon_flowrun("late".into(), fence),
+            Err(WorkflowError::NotReady)
+        ));
+        assert_eq!(done.abandoned_reason, None);
     }
 
     fn staged_state() -> FlowRunWorkflowState {

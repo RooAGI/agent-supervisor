@@ -879,6 +879,23 @@ impl CoordinatorHandle {
         .await
     }
 
+    pub(crate) async fn abandon_flowrun_with_id(
+        &self,
+        request_id: String,
+        flow_id: String,
+        reason: String,
+        fence: u64,
+    ) -> Result<FlowRunWorkflowState, CoordinatorError> {
+        self.request(|reply| Command::AbandonFlowRun {
+            request_id,
+            flow_id,
+            reason,
+            fence,
+            reply,
+        })
+        .await
+    }
+
     pub(crate) async fn bind_flow_attempt_with_id(
         &self,
         request_id: String,
@@ -1399,6 +1416,13 @@ enum Command {
         expected_stage: String,
         expected_flow_revision: u64,
         evidence: Value,
+        fence: u64,
+        reply: oneshot::Sender<Result<FlowRunWorkflowState, CoordinatorError>>,
+    },
+    AbandonFlowRun {
+        request_id: String,
+        flow_id: String,
+        reason: String,
         fence: u64,
         reply: oneshot::Sender<Result<FlowRunWorkflowState, CoordinatorError>>,
     },
@@ -3099,6 +3123,20 @@ impl CoordinatorActor {
                     .await;
                 let _ = reply.send(result);
             }
+            Command::AbandonFlowRun {
+                flow_id,
+                reason,
+                fence,
+                reply,
+                ..
+            } => {
+                let result = self
+                    .update_flowrun(&flow_id, "flowAbandoned", |state| {
+                        state.abandon_flowrun(reason, fence)
+                    })
+                    .await;
+                let _ = reply.send(result);
+            }
             Command::BindFlowAttempt {
                 flow_id,
                 task_id,
@@ -4313,6 +4351,7 @@ impl Command {
             | Self::ClaimFlowRun { reply, .. }
             | Self::AdvanceFlowStage { reply, .. }
             | Self::CompleteFlowRun { reply, .. }
+            | Self::AbandonFlowRun { reply, .. }
             | Self::BindFlowAttempt { reply, .. }
             | Self::ReconcileFlowAttempt { reply, .. }
             | Self::ApplyFlowReview { reply, .. }
@@ -4391,6 +4430,7 @@ impl Command {
             | Self::ClaimFlowRun { reply, .. }
             | Self::AdvanceFlowStage { reply, .. }
             | Self::CompleteFlowRun { reply, .. }
+            | Self::AbandonFlowRun { reply, .. }
             | Self::BindFlowAttempt { reply, .. }
             | Self::ReconcileFlowAttempt { reply, .. }
             | Self::ApplyFlowReview { reply, .. }
@@ -4434,6 +4474,7 @@ impl Command {
             | Self::ClaimFlowRun { request_id, .. }
             | Self::AdvanceFlowStage { request_id, .. }
             | Self::CompleteFlowRun { request_id, .. }
+            | Self::AbandonFlowRun { request_id, .. }
             | Self::BindFlowAttempt { request_id, .. }
             | Self::ReconcileFlowAttempt { request_id, .. }
             | Self::ApplyFlowReview { request_id, .. }
@@ -4565,6 +4606,12 @@ impl Command {
             } => {
                 json!({"type":"completeFlowRun","flowId":flow_id,"expectedStage":expected_stage,"expectedFlowRevision":expected_flow_revision,"evidence":evidence,"fence":fence})
             }
+            Self::AbandonFlowRun {
+                flow_id,
+                reason,
+                fence,
+                ..
+            } => json!({"type":"abandonFlowRun","flowId":flow_id,"reason":reason,"fence":fence}),
             Self::BindFlowAttempt {
                 flow_id,
                 task_id,

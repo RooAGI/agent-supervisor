@@ -132,6 +132,15 @@ export class SupervisorClient extends EventEmitter {
     }
     return this.#flowRunRequest({ type: 'completeFlowRun', flowId, expectedStage, expectedFlowRevision, evidence, fence })
   }
+  /** Closes a claimed FlowRun without finishing its tasks; `reason` is recorded on it. */
+  async abandonFlowRun({ flowId, reason, fence }) {
+    this.#requireControl('abandon FlowRuns')
+    if (typeof flowId !== 'string' || !flowId || typeof reason !== 'string' || !reason.trim() ||
+        !Number.isSafeInteger(fence) || fence < 0) {
+      throw new TypeError('flowId, a reason, and fence are required')
+    }
+    return this.#flowRunRequest({ type: 'abandonFlowRun', flowId, reason, fence })
+  }
   async listPendingApprovals() {
     this.#requireControl('list pending worker approvals')
     const response = await this._request({ type: 'listPendingApprovals' })
@@ -385,7 +394,7 @@ export class SupervisorClient extends EventEmitter {
         continue
       }
       const pending = this.pending.get(message.requestId)
-      if (pending && ['started', 'attached', 'stopped', 'snapshot', 'roleRevoked', 'ack', 'error', 'runRegistered', 'activityRegistered', 'attemptRegistered', 'reported', 'attemptState', 'cancelRequested', 'shutdownComplete', 'activityStatus', 'runStatus', 'activityTimeoutSet', 'subscriptionReady', 'subscribed', 'resyncRequired', 'flowRunRegistered', 'flowInvocationsUpdated', 'flowRunClaimed', 'flowStageAdvanced', 'flowRunCompleted', 'flowAttemptBound', 'flowAttemptReconciled', 'flowReviewApplied', 'flowTaskCancellationRequested', 'approvalRequested', 'pendingApprovals', 'approvalWait', 'approvalResolved', 'pendingToolRequests', 'toolRequestCreated', 'toolRequestClaimed', 'toolRequestWait', 'toolRequestResolved', 'toolRequestFinished'].includes(message.type)) {
+      if (pending && ['started', 'attached', 'stopped', 'snapshot', 'roleRevoked', 'ack', 'error', 'runRegistered', 'activityRegistered', 'attemptRegistered', 'reported', 'attemptState', 'cancelRequested', 'shutdownComplete', 'activityStatus', 'runStatus', 'activityTimeoutSet', 'subscriptionReady', 'subscribed', 'resyncRequired', 'flowRunRegistered', 'flowInvocationsUpdated', 'flowRunClaimed', 'flowStageAdvanced', 'flowRunCompleted', 'flowRunAbandoned', 'flowAttemptBound', 'flowAttemptReconciled', 'flowReviewApplied', 'flowTaskCancellationRequested', 'approvalRequested', 'pendingApprovals', 'approvalWait', 'approvalResolved', 'pendingToolRequests', 'toolRequestCreated', 'toolRequestClaimed', 'toolRequestWait', 'toolRequestResolved', 'toolRequestFinished'].includes(message.type)) {
         this.pending.delete(message.requestId)
         if (message.type === 'error') pending.reject(Object.assign(new Error(message.message), { code: message.code }))
         else if (message.type === 'ack' && !message.ok) pending.reject(new Error('Supervisor rejected stdin request'))
