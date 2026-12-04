@@ -13,9 +13,13 @@ acceptable. Agent Supervisor manages the local processes those agents use and
 records their run and attempt activity. The independent service can keep those
 processes alive while a desktop or other client disconnects.
 
-The npm package `@rooagi/agent-supervisor` provides two Node.js integration
-modes: an embedded API backed by the Rust core, and an authenticated client for
-the independent Supervisor service.
+The npm package `@rooagi/agent-supervisor` provides two integration modes: an
+embedded API backed by the Rust core, and an authenticated client for the
+independent Supervisor service. It needs Node.js 18 or newer:
+
+```sh
+npm install @rooagi/agent-supervisor
+```
 
 ## Service mode: start the independent service
 
@@ -72,17 +76,23 @@ the service clears them on restart. JSONL frames are limited to 16 MiB.
 ## Embedded mode
 
 The embedded Node API owns children in the Node process, using the same Rust
-supervision and policy implementation as the Rust and Python APIs. Build the
-native addon from a checkout with Rust installed:
+supervision and policy implementation as the Rust and Python APIs. It needs the
+native binding: `npm install @rooagi/agent-supervisor` also installs the
+prebuilt one for your platform (`@rooagi/agent-supervisor-<platform>`, for
+Linux x64/arm64 with glibc, macOS x64/arm64, and Windows x64). Don't install
+with `--omit=optional`, which skips it. The service client needs no binding.
+
+On another platform, or to use your own changes, build the binding from a
+checkout with Rust installed; a local build takes precedence over the prebuilt
+package:
 
 ```sh
+cd clients/node
 npm run build:native
 ```
 
-Packages created with `npm pack` or `npm publish` build and include the native
-binary through `prepack`. That build targets the machine running the command;
-the npm release workflow still needs per-platform native packages before this
-API is published for cross-platform installation.
+Releases publish the platform packages from the release workflow; see
+[how to release](https://rooagi.github.io/agent-supervisor/releases/).
 
 ```js
 import {

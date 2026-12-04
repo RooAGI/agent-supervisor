@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="112" viewBox="0 0 360 112" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">RooAGI Agent Supervisor</title>
+  <desc id="logo-desc">A supervisor shield containing three bounded tool process nodes.</desc>
+
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M56 8 96 23v28c0 23-16 41-40 53C32 92 16 74 16 51V23L56 8Z"
+      stroke="#1e1e2e" stroke-width="5"/>
+    <path d="M56 19 86 30v21c0 17-11 30-30 40C37 81 26 68 26 51V30l30-11Z"
+      stroke="#89dceb" stroke-width="2.5"/>
+
+    <path d="M56 48v-9M44 61l-8 7M68 61l8 7"
+      stroke="#7f849c" stroke-width="3"/>
+    <circle cx="56" cy="33" r="7" fill="#89dceb" stroke="#1e1e2e" stroke-width="2.5"/>
+    <rect x="29" y="65" width="14" height="14" rx="3" fill="#cdd6f4" stroke="#1e1e2e" stroke-width="2.5"/>
+    <rect x="69" y="65" width="14" height="14" rx="3" fill="#a6e3a1" stroke="#1e1e2e" stroke-width="2.5"/>
+    <rect x="49" y="48" width="14" height="14" rx="3" fill="#f9e2af" stroke="#1e1e2e" stroke-width="2.5"/>
+  </g>
+
+  <text x="120" y="53" fill="#1e1e2e" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif"
+    font-size="24" font-weight="700" letter-spacing="-0.5">RooAGI</text>
+  <text x="120" y="80" fill="#45475a" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif"
+    font-size="20" font-weight="500" letter-spacing="0.1">Agent Supervisor</text>
+</svg>

@@ -28,16 +28,14 @@ activity tracking, cancellation, and cleanup.
 
 === "Node.js"
 
-    The npm package is not published yet. From an Agent Supervisor checkout,
-    install it with this one command:
-
     ```sh
-    npm install /path/to/agent-supervisor/clients/node
+    npm install @rooagi/agent-supervisor
     ```
 
-    The source install builds the native addon and requires Rust and your
-    platform's native build tools. See the [Node package guide](https://github.com/RooAGI/agent-supervisor/blob/main/clients/node/README.md)
-    for service mode and framework adapter setup.
+    Node.js 18 or newer. npm installs the prebuilt native binding for Linux
+    (x64, arm64, glibc), macOS (x64, arm64), or Windows (x64) automatically.
+    See the [Node package guide](https://github.com/RooAGI/agent-supervisor/blob/main/clients/node/README.md)
+    for service mode, framework adapters, and building from source.
 
 ## 2. Supervise an agent run
 
