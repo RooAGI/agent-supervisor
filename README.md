@@ -44,6 +44,11 @@ Agent Supervisor does not run models or decide which tools to call. Your
 application and agent framework keep doing that; Agent Supervisor only runs the
 processes you ask it to run.
 
+<p align="center">
+  <img alt="The terminal process manager as an MCP server and three agent workers start under Agent Supervisor, and one worker's run finishes as succeeded" src="https://raw.githubusercontent.com/RooAGI/agent-supervisor/main/docs/assets/supervisor-spawn.gif" width="760">
+</p>
+<p align="center"><sub>An MCP server and three agent workers (Codex, Claude Code, LangGraph) start under the Supervisor; the first worker finishes and its run is recorded as succeeded.</sub></p>
+
 📖 **Full documentation:** <https://rooagi.github.io/agent-supervisor/>
 
 ## Contents

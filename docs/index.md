@@ -5,11 +5,11 @@ hide:
 ---
 
 <div class="landing">
-  <section class="landing-hero">
+  <section class="landing-hero landing-hero--demo">
     <div class="landing-hero__copy">
       <p class="eyebrow"><span class="eyebrow__dot"></span> ROOAGI · AGENT SUPERVISOR</p>
-      <h1>Supervise agent runs and the tools they start.</h1>
-      <p class="landing-hero__lede">Set a deadline and cancellation lifecycle around a framework run. Apply process limits to its local tools, track the processes Agent Supervisor starts, and clean them up when the run ends.</p>
+      <h1>Manage the processes your agent starts for tools.</h1>
+      <p class="landing-hero__lede">Manage local tool processes such as commands and MCP servers. Platform-dependent policies bound execution time and captured output; cancellation stops supervised processes, which are cleaned up and reported with structured results. Use the Rust, Python, or Node.js API in your application, or connect through the independent service.</p>
       <div class="landing-hero__actions">
         <a class="md-button md-button--primary" href="quickstart/">Get started</a>
         <a class="md-button" href="https://github.com/RooAGI/agent-supervisor">Explore on GitHub <span aria-hidden="true">↗</span></a>
@@ -17,27 +17,21 @@ hide:
       <div class="landing-hero__meta"><span>OPEN SOURCE</span><span>RUST CORE</span><span>PYTHON SDK</span><span>APACHE 2.0</span></div>
     </div>
 
-    <div class="execution-visual" aria-label="An agent framework run uses Agent Supervisor to manage its run lifecycle and the local tool processes it starts">
-      <div class="execution-visual__top"><span><i></i><i></i><i></i></span><span>RUN + TOOL LIFECYCLE</span><span>01 — 04</span></div>
-      <div class="execution-flow">
-        <div class="flow-node flow-node--runtime"><span class="flow-node__icon">01</span><div><small>YOUR AGENT FRAMEWORK</small><strong>Run the agent</strong></div><b>✓</b></div>
-        <div class="flow-link"><span>framework adapter</span></div>
-        <div class="flow-node flow-node--sandbox"><span class="flow-node__icon">02</span><div><small>AGENT SUPERVISOR</small><strong>Set run deadline and cancellation</strong></div><b>●</b></div>
-        <div class="flow-link"><span>agent calls an approved tool</span></div>
-        <div class="flow-node flow-node--sandbox"><span class="flow-node__icon">03</span><div><small>TOOL SUPERVISOR</small><strong>Run local tool with limits</strong></div><b>●</b></div>
-        <div class="flow-controls"><span>TIME</span><span>OUTPUT</span><span>FILES</span><span>RESOURCES</span></div>
-        <div class="flow-link"><span>tracked and cleaned up</span></div>
-        <div class="flow-node flow-node--child"><span class="flow-node__icon">04</span><div><small>LOCAL PROCESS</small><strong>Tool, MCP server, pipeline</strong></div><b>↗</b></div>
-      </div>
-      <div class="execution-visual__foot"><span><i></i> RUN + PROCESS LIFECYCLE</span><code>coordinate → bound → clean up → report</code></div>
+    <div class="execution-visual">
+      <div class="execution-visual__top"><span><i></i><i></i><i></i></span><span>SUPERVISED PROCESSES</span><span>LIVE DEMO</span></div>
+      <figure class="execution-visual__demo">
+        <img src="assets/supervisor-spawn.gif" alt="The terminal process manager as an MCP server and three agent workers start under Agent Supervisor, and one worker's run finishes as succeeded">
+        <figcaption>An MCP server and three agent workers start under the Supervisor; the first worker finishes and its run is recorded as succeeded.</figcaption>
+      </figure>
+      <div class="execution-visual__foot"><span><i></i> PROCESS LIFECYCLE</span><code>policy → run → clean up → report</code></div>
     </div>
   </section>
 
   <section class="capability-ribbon" aria-label="Project highlights">
-    <div><strong>Supported agent SDKs</strong><span>OpenAI Agents SDK · Microsoft Agent Framework · LangGraph · PydanticAI · Google ADK</span></div>
-    <div><strong>Tool process control</strong><span>Rust core + Python API</span></div>
-    <div><strong>MCP server lifecycle</strong><span>Rust and Python integrations</span></div>
-    <div><strong>Structured outcomes</strong><span>with lifecycle records</span></div>
+    <div><strong>Process lifecycle</strong><span>Commands, persistent processes, PTYs, pipelines</span></div>
+    <div><strong>Execution policies</strong><span>Runtime, output, environment, filesystem, network</span></div>
+    <div><strong>Embedded or service</strong><span>Rust, Python, and Node.js clients</span></div>
+    <div><strong>Structured results</strong><span>Process outcomes and lifecycle records</span></div>
   </section>
 
   <section class="landing-section">
