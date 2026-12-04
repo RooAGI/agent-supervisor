@@ -5,11 +5,11 @@ hide:
 
 # Connect Agent Supervisor to agent SDKs
 
-Agent Supervisor has two integration modes. The Node.js client connects to an
-independent service that owns explicitly launched subprocesses. The Python
-bindings can embed a `Supervisor` in the application process and wrap an
-`AgentRun`. Choose one based on who should own local processes and whether that
-owner needs to outlive a framework client.
+Agent Supervisor can run embedded in an application or as an independent
+service that owns explicitly launched subprocesses. Rust, Python, and Node.js
+provide embedded APIs; clients can also connect to the service so process
+ownership can outlive a framework client. Choose the mode based on where you
+want local processes to be owned.
 
 ## Node.js service client and framework adapters
 
@@ -35,13 +35,11 @@ there is no global subprocess interception. Failed, cancelled, or unknown runs
 stop children started through that helper. Successful-run children remain
 under caller/Supervisor ownership.
 
-The npm package is not published yet. From a repository checkout, install the
-local package with `npm install /path/to/agent-supervisor/clients/node` and
-install the optional SDKs your application uses. The
-[Node package guide](https://github.com/RooAGI/agent-supervisor/blob/main/clients/node/README.md)
+Install the package with `npm install @rooagi/agent-supervisor`, plus the
+optional SDKs your application uses. The [Node package
+guide](https://github.com/RooAGI/agent-supervisor/blob/main/clients/node/README.md)
 has setup steps, examples, credential scopes, streaming behavior, and the
-Python-to-Node support matrix. See the [Quickstart](quickstart.md#nodejs-package)
-for the local Node package installation command.
+Python-to-Node support matrix.
 
 ## Python embedded AgentRun adapters
 

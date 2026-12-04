@@ -722,7 +722,7 @@ Policy(*, network="host", enforcement="best_effort", filesystem=None)
 
 | Argument | Values and default |
 | --- | --- |
-| `network` | `"host"` or `"disabled"`; default `"host"`. |
+| `network` | `"host"`, `"disabled"`, or `"loopback"`; default `"host"`. `"loopback"` allows only this machine's loopback addresses (Linux and macOS; check `platform_capabilities()["loopback_network"]`). |
 | `enforcement` | `"best_effort"` or `"required"`; default `"best_effort"`. |
 | `filesystem` | Optional list of `(absolute_path, access_list)` grants; default `None`. Access values are `"read"`, `"write"`, and `"append"`. |
 

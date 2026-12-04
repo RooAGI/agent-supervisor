@@ -13,7 +13,6 @@
     "build-native.mjs",
     "embedded.mjs",
     "native.mjs",
-    "native/agent_supervisor_node_native.node",
     "index.d.ts",
     "index.mjs",
     "README.md",
@@ -40,17 +39,26 @@
     "langchain": "*"
   },
   "peerDependenciesMeta": {
-    "@google/adk": { "optional": true },
-    "@langchain/langgraph": { "optional": true },
-    "@openai/agents": { "optional": true },
-    "ai": { "optional": true },
-    "langchain": { "optional": true }
+    "@google/adk": {
+      "optional": true
+    },
+    "@langchain/langgraph": {
+      "optional": true
+    },
+    "@openai/agents": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    },
+    "langchain": {
+      "optional": true
+    }
   },
   "type": "module",
   "scripts": {
     "build:native": "node ./build-native.mjs",
-    "prepare": "npm run build:native",
-    "prepack": "npm run build:native"
+    "prepare": "npm run build:native"
   },
   "exports": {
     ".": {
@@ -81,5 +89,18 @@
       "types": "./frameworks/google-adk.d.ts",
       "import": "./frameworks/google-adk.mjs"
     }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@rooagi/agent-supervisor-darwin-arm64": "0.3.6",
+    "@rooagi/agent-supervisor-darwin-x64": "0.3.6",
+    "@rooagi/agent-supervisor-linux-arm64-gnu": "0.3.6",
+    "@rooagi/agent-supervisor-linux-x64-gnu": "0.3.6",
+    "@rooagi/agent-supervisor-win32-x64-msvc": "0.3.6"
   }
 }
