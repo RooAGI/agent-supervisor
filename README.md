@@ -349,7 +349,7 @@ agent-supervisor-service --shutdown --socket "$XDG_RUNTIME_DIR/agent-supervisor.
 ```
 
 The service also runs a **coordinator** that records agent runs, their
-activities and attempts, and multi-step FlowRuns, with an ordered event stream
+activities and attempts, with an ordered event stream
 clients can subscribe to. See the
 [Supervisor guide](https://rooagi.github.io/agent-supervisor/supervisor-lifecycle/),
 the [run coordinator](https://rooagi.github.io/agent-supervisor/supervisor-coordinator/),

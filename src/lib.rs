@@ -14,7 +14,6 @@ mod error;
 mod event_log;
 mod events;
 mod filesystem;
-pub(crate) mod flowboard_mcp;
 mod group;
 pub mod mcp;
 mod network;
@@ -34,9 +33,6 @@ pub mod tui;
 mod wasm;
 #[cfg(windows)]
 mod windows_filesystem;
-pub(crate) mod workflow;
-#[cfg(unix)]
-pub(crate) mod workflow_dispatcher;
 
 pub use agent_run::{AgentRun, AgentRunPolicy};
 pub use environment::{apply_environment_policy, validate_environment_policy, EnvironmentPolicy};

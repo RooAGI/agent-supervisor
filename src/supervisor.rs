@@ -279,7 +279,8 @@ impl<'de> serde::Deserialize<'de> for ManagedProcessMetadata {
 
 impl ManagedProcessMetadata {
     pub const MAX_LABEL_BYTES: usize = 128;
-    /// Flowboard post identifiers encode board, workspace, and post identity.
+    /// Host-supplied identifiers, such as a post ID that encodes its board,
+    /// workspace and post, can be longer than a label.
     pub const MAX_IDENTIFIER_BYTES: usize = 2048;
 
     pub fn new(framework: Option<String>, run_label: Option<String>) -> Result<Self, String> {
@@ -308,7 +309,7 @@ impl ManagedProcessMetadata {
         })
     }
 
-    /// Add trusted host supplied project and Flowboard task context.
+    /// Add trusted host-supplied project, flow run and task context.
     pub fn with_flow_context(
         mut self,
         project_id: Option<String>,
@@ -338,7 +339,7 @@ impl ManagedProcessMetadata {
         Ok(self)
     }
 
-    /// Add the exact host-supplied Flowboard post and worker execution IDs.
+    /// Add the exact host-supplied post and worker execution IDs.
     /// These remain separate from `run_label` and each other.
     pub fn with_work_identity(
         mut self,
@@ -2576,12 +2577,12 @@ mod tests {
 
     #[test]
     fn managed_process_metadata_serializes_and_deserialization_revalidates() {
-        let flowboard_post = format!(
-            "board:flowboard%3A{}:/Users/louis/sources/rooagi-sandbox:agent-supervisor:post:{}",
-            "a6e188d5a21606a1c071b0a7a8f2b33a17a5fb43387093523c9d48655ad27f7e",
+        let long_post = format!(
+            "board:{}:/workspace/example-project:post:{}",
+            "a".repeat(96),
             "0".repeat(20)
         );
-        assert!(flowboard_post.len() > ManagedProcessMetadata::MAX_LABEL_BYTES);
+        assert!(long_post.len() > ManagedProcessMetadata::MAX_LABEL_BYTES);
         let metadata =
             ManagedProcessMetadata::new(Some("LangGraph".into()), Some("support-agent".into()))
                 .unwrap()
@@ -2592,7 +2593,7 @@ mod tests {
                 )
                 .unwrap()
                 .with_work_identity(
-                    Some(flowboard_post.clone()),
+                    Some(long_post.clone()),
                     Some("worker-3".into()),
                     Some("runtime-9".into()),
                 )
@@ -2600,7 +2601,7 @@ mod tests {
         let value = serde_json::to_value(&metadata).unwrap();
         let round_trip: ManagedProcessMetadata = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(round_trip, metadata);
-        assert_eq!(round_trip.post_id(), Some(flowboard_post.as_str()));
+        assert_eq!(round_trip.post_id(), Some(long_post.as_str()));
         assert_eq!(round_trip.worker_id(), Some("worker-3"));
         assert_eq!(round_trip.runtime_run_id(), Some("runtime-9"));
 

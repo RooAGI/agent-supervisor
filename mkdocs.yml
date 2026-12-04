@@ -45,7 +45,6 @@ nav:
   - Supervisor:
       - Supervisor: supervisor-lifecycle.md
       - Run coordinator: supervisor-coordinator.md
-      - FlowRun ownership migration: flowrun-migration.md
       - Security model: security-model.md
       - TUI control protocol: supervisor-tui-protocol.md
       - Terminal process manager: tui.md

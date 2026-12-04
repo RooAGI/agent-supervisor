@@ -52,7 +52,7 @@ socket. It sets the socket mode to `0600`.
 The package entrypoint is `index.mjs`. `Supervisor` embeds the process manager
 in the Node application. `SupervisorClient` connects over the authenticated
 JSONL protocol and exposes process control, run/activity/attempt reporting,
-FlowRun coordination, approvals, and event subscriptions. In service mode, the
+and event subscriptions. In service mode, the
 service owns the managed processes.
 
 The Rust and Python packages also provide an embedded `Supervisor` API for
@@ -178,19 +178,7 @@ process with the attempt and returns an `outputToken`. To reconnect with the
 process-scoped capability, use `SupervisorClient.connect({ socketPath, role:
 'output', token: handle.outputToken })`, then `attach(processId)`.
 
-FlowRun control uses the same authenticated control role. `registerFlowRun`
-accepts the Flowboard projection and coordinator identity; `claimFlowRun`
-checks the expected fencing token; `bindFlowAttempt` and
-`reconcileFlowAttempt` report a worker attempt using its generation and source
-cursor; `applyFlowReview` records approved evidence against the current
-Flowboard revision; `cancelFlowTask` records a generation-fenced cancellation
-request and returns the task projection with `cancelRequested` set. The worker
-adapter is asked to stop cooperatively; cancellation is terminal only after
-the worker reports its result. Each method returns the canonical Supervisor FlowRun
-projection. `snapshot()` includes `flowRuns` so clients can recover the current
-projection after reconnecting.
-
-`snapshot()` returns run, activity, attempt, process, and FlowRun records with a
+`snapshot()` returns run, activity, attempt, and process records with a
 service-lifetime `epoch` and monotonic `cursor`. `subscribe({ epoch, cursor,
 runId, activityId, attemptId })` returns an initial replay or resync snapshot,
 then emits `event` messages. If the service emits `resyncRequired`, apply its

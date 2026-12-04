@@ -1,8 +1,7 @@
 """Async client for the authenticated Agent Supervisor Unix service.
 
 This module covers process lifecycle and process-event streaming, run/activity/
-attempt reporting, process-scoped output access, and Supervisor-owned FlowRun
-registration and reconciliation.
+attempt reporting, and process-scoped output access.
 """
 
 from __future__ import annotations
@@ -51,7 +50,6 @@ class SupervisorServiceSnapshot:
     runs: list["ServiceRunRecord"]
     activities: list["ServiceActivityRecord"]
     attempts: list["ServiceAttemptRecord"]
-    flow_runs: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -344,144 +342,6 @@ class SupervisorServiceClient:
             "type": "setActivityTimeout", "activityId": activity_id, "timeoutMs": timeout_ms,
         })
 
-    async def register_flow_run(
-        self, projection: dict[str, Any], coordinator_id: str = "supervisor",
-        invocations: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        self._require("control", "register FlowRuns")
-        if not isinstance(projection, dict) or not isinstance(projection.get("flowId"), str):
-            raise ValueError("a valid FlowRun projection is required")
-        response = await self._request({
-            "type": "registerFlowRun", "projection": projection,
-            "coordinatorId": coordinator_id,
-            **({"invocations": invocations} if invocations is not None else {}),
-        })
-        return _flow_run(response)
-
-    async def claim_flow_run(
-        self, flow_id: str, expected_fence: int, coordinator_id: str = "supervisor"
-    ) -> dict[str, Any]:
-        self._require("control", "claim FlowRuns")
-        if not isinstance(expected_fence, int) or expected_fence < 0:
-            raise ValueError("expected_fence must be a non-negative integer")
-        response = await self._request({
-            "type": "claimFlowRun", "flowId": flow_id,
-            "coordinatorId": coordinator_id, "expectedFence": expected_fence,
-        })
-        return _flow_run(response)
-
-    async def advance_flow_stage(
-        self, *, flow_id: str, expected_stage: str, next_stage: str,
-        expected_flow_revision: int, fence: int,
-    ) -> dict[str, Any]:
-        self._require("control", "advance FlowRun stages")
-        if not flow_id or not expected_stage or not next_stage:
-            raise ValueError("flow_id, expected_stage, and next_stage are required")
-        if any(not isinstance(value, int) or value < 0 for value in (expected_flow_revision, fence)):
-            raise ValueError("expected_flow_revision and fence must be non-negative integers")
-        response = await self._request({
-            "type": "advanceFlowStage", "flowId": flow_id,
-            "expectedStage": expected_stage, "nextStage": next_stage,
-            "expectedFlowRevision": expected_flow_revision, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def complete_flow_run(
-        self, *, flow_id: str, expected_stage: str, expected_flow_revision: int,
-        evidence: Any, fence: int,
-    ) -> dict[str, Any]:
-        self._require("control", "complete FlowRuns")
-        if not flow_id or not expected_stage:
-            raise ValueError("flow_id and expected_stage are required")
-        if any(not isinstance(value, int) or value < 0 for value in (expected_flow_revision, fence)):
-            raise ValueError("expected_flow_revision and fence must be non-negative integers")
-        response = await self._request({
-            "type": "completeFlowRun", "flowId": flow_id,
-            "expectedStage": expected_stage, "expectedFlowRevision": expected_flow_revision,
-            "evidence": evidence, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def abandon_flow_run(self, *, flow_id: str, reason: str, fence: int) -> dict[str, Any]:
-        """Closes a claimed FlowRun without finishing its tasks; `reason` is recorded on it."""
-        self._require("control", "abandon FlowRuns")
-        if not flow_id or not reason.strip():
-            raise ValueError("flow_id and reason are required")
-        if not isinstance(fence, int) or fence < 0:
-            raise ValueError("fence must be a non-negative integer")
-        response = await self._request({
-            "type": "abandonFlowRun", "flowId": flow_id, "reason": reason, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def update_flow_invocations(
-        self, flow_id: str, invocations: dict[str, Any], fence: int
-    ) -> int:
-        self._require("control", "update FlowRun invocations")
-        if not isinstance(invocations, dict) or not isinstance(fence, int) or fence < 0:
-            raise ValueError("invocations and a non-negative fence are required")
-        response = await self._request({
-            "type": "updateFlowInvocations", "flowId": flow_id,
-            "invocations": invocations, "fence": fence,
-        })
-        count = response.get("count")
-        if not isinstance(count, int) or count < 0:
-            raise SupervisorServiceError("service response omitted invocation count")
-        return count
-
-    async def bind_flow_attempt(
-        self, *, flow_id: str, task_id: str, attempt_id: str, generation: int,
-        source_cursor: int, fence: int,
-    ) -> dict[str, Any]:
-        self._require("control", "bind FlowRun attempts")
-        values = (generation, source_cursor, fence)
-        if any(not isinstance(value, int) or value < 0 for value in values):
-            raise ValueError("generation, source_cursor, and fence must be non-negative integers")
-        response = await self._request({
-            "type": "bindFlowAttempt", "flowId": flow_id, "taskId": task_id,
-            "attemptId": attempt_id, "generation": generation,
-            "sourceCursor": source_cursor, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def reconcile_flow_attempt(
-        self, *, flow_id: str, task_id: str, outcome: dict[str, Any], fence: int
-    ) -> dict[str, Any]:
-        self._require("control", "reconcile FlowRun attempts")
-        if not isinstance(outcome, dict) or not isinstance(fence, int) or fence < 0:
-            raise ValueError("an attempt outcome and non-negative fence are required")
-        response = await self._request({
-            "type": "reconcileFlowAttempt", "flowId": flow_id,
-            "taskId": task_id, "outcome": outcome, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def apply_flow_review(
-        self, *, flow_id: str, task_id: str, flow_revision: int,
-        evidence: Any, fence: int,
-    ) -> dict[str, Any]:
-        self._require("control", "review FlowRun tasks")
-        if any(not isinstance(value, int) or value < 0 for value in (flow_revision, fence)):
-            raise ValueError("flow_revision and fence must be non-negative integers")
-        response = await self._request({
-            "type": "applyFlowReview", "flowId": flow_id, "taskId": task_id,
-            "flowRevision": flow_revision, "evidence": evidence, "fence": fence,
-        })
-        return _flow_run(response)
-
-    async def cancel_flow_task(
-        self, *, flow_id: str, task_id: str, attempt_id: str,
-        generation: int, fence: int,
-    ) -> dict[str, Any]:
-        self._require("control", "cancel FlowRun tasks")
-        if any(not isinstance(value, int) or value < 0 for value in (generation, fence)):
-            raise ValueError("generation and fence must be non-negative integers")
-        response = await self._request({
-            "type": "cancelFlowTask", "flowId": flow_id, "taskId": task_id,
-            "attemptId": attempt_id, "generation": generation, "fence": fence,
-        })
-        return _flow_run(response)
-
     async def report_attempt(self, attempt: RegisteredAttempt, status: ExecutionStatus, detail: Any = None) -> int:
         reporter = await type(self).connect(self.socket_path, token=attempt.reporter_token, role="reporter")
         response = await reporter._request({
@@ -705,15 +565,7 @@ def _snapshot(value: dict[str, Any]) -> SupervisorServiceSnapshot:
         runs=[_run_record(item) for item in _dict_list(value.get("runs"))],
         activities=[_activity_record(item) for item in _dict_list(value.get("activities"))],
         attempts=[_attempt_record(item) for item in _dict_list(value.get("attempts"))],
-        flow_runs=_dict_list(value.get("flowRuns")),
     )
-
-
-def _flow_run(value: dict[str, Any]) -> dict[str, Any]:
-    flow = value.get("flowRun")
-    if not isinstance(flow, dict):
-        raise SupervisorServiceError("service response omitted FlowRun")
-    return flow
 
 
 def _run_record(value: dict[str, Any]) -> ServiceRunRecord:

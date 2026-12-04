@@ -92,22 +92,17 @@ process root/context, not a managed child row. If the executable path cannot be
 read, `identityLimitation` states that `std::env::current_exe()` was unavailable;
 the PID remains the service's `std::process::id()`.
 
-FlowRun, task, post, attempt and worker identifiers are context attached to an
-observed process or shown in the separate logical-work panel. They are not
-process rows or ancestry nodes. Validated worker tool requests are exposed in
-`toolRequests` snapshots and `tool_activity_changed` events with request ID,
-tool name, attempt/generation, FlowRun/task context and lifecycle state. A tool
-request is an activity; it gains an OS child row only when a
-`supervisorProcessId` explicitly links it to a process in the observed process
-registry. No process is inferred from a request or task label.
+Project, flow run, task, post, attempt and worker identifiers are context
+attached to an observed process or shown in the separate logical-work panel.
+They are not process rows or ancestry nodes. No process is inferred from a
+task label.
 
 Events:
 
 ```json
 {"version":1,"type":"process_changed","event_id":7,"process":{...}}
 {"version":1,"type":"process_removed","event_id":8,"process_id":"v1:<uuid>:<sequence>"}
-{"version":1,"type":"tool_activity_changed","event_id":9,"activity":{"requestId":"tool-1","attemptId":"attempt-1","generation":2,"flowId":"flow-1","taskId":"task-3","toolName":"exec","status":"claimed","supervisorProcessId":null,"updatedAtMs":123}}
-{"version":1,"type":"resync_required","event_id":10}
+{"version":1,"type":"resync_required","event_id":9}
 ```
 
 Error codes are `unsupported_version`, `invalid_request`, `unknown_process`,

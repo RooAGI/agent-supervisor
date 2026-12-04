@@ -18,7 +18,7 @@ Windows the console. Keys act at once, without Return:
 - `i` / `Enter`: show or hide details for the selected process
 - `s`: stop the selected process (press `y` to confirm)
 - `a`: stop all managed processes (press `y` to confirm)
-- `PgDn` / `PgUp`: scroll the runs and FlowRuns panel
+- `PgDn` / `PgUp`: scroll the runs panel
 - `r`: refresh the process list
 - `?`: show help
 - `Esc`: close details, or quit
