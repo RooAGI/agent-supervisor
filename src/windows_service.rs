@@ -232,7 +232,7 @@ pub(crate) fn create_pipe_server(
 ) -> io::Result<NamedPipeServer> {
     let name = wide(name);
     let descriptor = security_descriptor()?;
-    let mut attributes = SECURITY_ATTRIBUTES {
+    let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
@@ -254,7 +254,7 @@ pub(crate) fn create_pipe_server(
             64 * 1024,
             64 * 1024,
             0,
-            &mut attributes,
+            &attributes,
         )
     };
     // SAFETY: descriptor was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.

@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 
 mod agent_run;
+#[cfg(windows)]
+mod codex_windows_sandbox;
 pub(crate) mod coordinator;
 pub(crate) mod coordinator_store;
 mod environment;
@@ -31,8 +33,6 @@ mod supervisor;
 pub mod tui;
 #[cfg(feature = "wasm")]
 mod wasm;
-#[cfg(windows)]
-mod codex_windows_sandbox;
 #[cfg(windows)]
 mod windows_filesystem;
 #[cfg(windows)]

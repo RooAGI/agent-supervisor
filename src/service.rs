@@ -1786,7 +1786,8 @@ fn output_capability(
         })
 }
 
-#[cfg(test)]
+// Used only by the Unix tests below.
+#[cfg(all(test, unix))]
 fn output_process(registry: &mut CapabilityRegistry, token: &[u8], now: Instant) -> Option<String> {
     output_capability(registry, token, now).map(|(process_id, _)| process_id)
 }
