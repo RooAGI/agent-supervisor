@@ -186,7 +186,10 @@ jobs:
             import { platformKey } from "./native.mjs"
             import { Command, Policy, run } from "./index.mjs"
             if (platformKey() !== process.env.PLATFORM) throw new Error(`built on ${platformKey()}, expected ${process.env.PLATFORM}`)
-            const result = await run(new Command([process.execPath, "-e", "console.log(42)"]), { policy: new Policy() })
+            const policy = new Policy({
+              environment: { inherit: ["SystemRoot"], variables: {}, executableSearchPaths: [] }
+            })
+            const result = await run(new Command([process.execPath, "-e", "console.log(42)"]), { policy })
             if (result.stdout.toString().trim() !== "42") throw new Error(`unexpected result ${JSON.stringify(result)}`)
             console.log(`${process.env.PLATFORM} binding works`)'
       - uses: actions/upload-artifact@v4
