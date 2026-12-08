@@ -18,9 +18,29 @@ security policy.
   scoped loopback exemption for the child AppContainer. The exemption list is
   updated under a named system mutex and restored when the child is released.
 
-If Windows cannot update the loopback exemption list, the child is not
-started. This prevents a request for host networking from silently degrading
-to AppContainer-restricted loopback behavior. A stale exemption left by an
+Only an administrator may update the loopback exemption list. When Windows
+refuses and the request's enforcement is `Required`, the child is not
+started: a request for host networking never silently loses the host's
+loopback. When enforcement is `BestEffort`, the child instead runs with a
+low-integrity copy of the caller's token, and the receipt reports
+`Degraded`:
+
+- Writes are confined. Windows denies a low-integrity process every write to
+  an object at a higher level, which every file is unless labelled otherwise.
+  For the child, each root the policy grants write or append is given an
+  inherited low label, which is reset on the root and its contents when the
+  child is released.
+- Reads are not confined: the child reads what the caller can.
+- Networking is the caller's, the host's loopback included, because Windows
+  isolates only AppContainers from loopback.
+- What the child creates is low too, so its pipes and its own subprocesses
+  work.
+
+After the first refusal the launcher goes straight to this mode for later
+best-effort host-network children. Two children granted the same root share
+its label: the first to be released resets it. A parent that terminates
+abruptly leaves a granted root labelled low, which lets low-integrity
+processes write there. A stale exemption left by an
 abrupt parent termination is harmless after the associated AppContainer
 profile is deleted; later launches preserve all unrelated exemptions.
 

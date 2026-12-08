@@ -1067,8 +1067,8 @@ mod windows_job {
     };
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
-        CREATE_SUSPENDED, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-        PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE, THREAD_SUSPEND_RESUME,
     };
 
     #[derive(Debug)]
@@ -1103,7 +1103,9 @@ mod windows_job {
         }
 
         pub(super) fn prepare_command(&self, command: &mut Command) {
-            command.creation_flags(CREATE_SUSPENDED);
+            // No console window for a console child of the windowless
+            // service: its output goes to pipes.
+            command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         }
 
         pub(super) fn apply_limits(&self, limits: &ResourceLimits) -> io::Result<()> {

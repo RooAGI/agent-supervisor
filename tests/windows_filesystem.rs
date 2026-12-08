@@ -300,3 +300,155 @@ async fn disabled_network_blocks_connections_to_host_interface() {
         "network-disabled child reached the host-interface listener"
     );
 }
+
+/// Host networking at best effort. Without an administrator Windows refuses
+/// the AppContainer loopback exemption, and the child runs at low integrity
+/// (receipt `Degraded`); with one it runs in an exempted AppContainer
+/// (`Enforced`). Either way its writes stay inside the grants, a file already
+/// there can be replaced, and it reaches a server on the host's loopback, such
+/// as a local database or dev server. Nothing of the sandbox is left on the
+/// granted folder afterwards.
+#[tokio::test]
+async fn best_effort_host_network_confines_writes_and_reaches_host_loopback() {
+    let windir = std::env::var_os("WINDIR").expect("WINDIR");
+    let system32 = PathBuf::from(windir).join("System32");
+
+    // Writes, through cmd.
+    let granted = tempfile::tempdir().expect("granted directory");
+    let other = tempfile::tempdir().expect("ungranted directory");
+    let inside = granted.path().join("inside.txt");
+    let existing = granted.path().join("existing.txt");
+    std::fs::write(&existing, "before").expect("existing file");
+    let outside = other.path().join("outside.txt");
+    let script = format!(
+        "echo inside>{} & echo replaced>{} & echo outside>{}",
+        inside.display(),
+        existing.display(),
+        outside.display(),
+    );
+    let mut request = request(
+        vec!["/d".into(), "/c".into(), script],
+        FilesystemPolicy::new(vec![FilesystemGrant {
+            root: granted.path().to_path_buf(),
+            access: vec![FilesystemAccess::Read, FilesystemAccess::Write],
+        }]),
+        Some(granted.path().to_path_buf()),
+    );
+    request.policy.enforcement = EnforcementRequirement::BestEffort;
+    request.policy.limits.timeout_ms = 20_000;
+    let output = execute(&request, b"")
+        .await
+        .expect("best-effort host-network child");
+    assert!(
+        matches!(
+            output.enforcement,
+            agent_supervisor::Enforcement::Enforced | agent_supervisor::Enforcement::Degraded
+        ),
+        "enforcement: {:?}",
+        output.enforcement
+    );
+    assert_eq!(
+        std::fs::read_to_string(&inside)
+            .expect("write inside the grant")
+            .trim(),
+        "inside"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&existing)
+            .expect("replace a file in the grant")
+            .trim(),
+        "replaced"
+    );
+    assert!(!outside.exists(), "wrote outside the grant");
+    let acl = std::process::Command::new(system32.join("icacls.exe"))
+        .arg(granted.path())
+        .output()
+        .expect("icacls");
+    assert!(
+        !String::from_utf8_lossy(&acl.stdout).contains("Mandatory Label"),
+        "the granted folder kept a label: {}",
+        String::from_utf8_lossy(&acl.stdout)
+    );
+
+    // The host's loopback, with curl as the sandboxed program itself, as in
+    // filesystem_sandbox_preserves_host_network_loopback. With an
+    // administrator the child gets an exempted AppContainer, and a hosted
+    // runner can abort its first loopback connection while the exemption
+    // propagates: retry with a fresh listener and AppContainer.
+    let mut failures = Vec::new();
+    for attempt in 1..=3 {
+        let directory = tempfile::tempdir().expect("temporary working directory");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+        let port = listener.local_addr().expect("listener address").port();
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        // Answers one request, or gives up after 10 seconds (curl stops at
+        // 5) so a refused connection fails the attempt instead of hanging it.
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).expect("blocking stream");
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .expect("request read timeout");
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request);
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nrooagi",
+                            )
+                            .expect("loopback response");
+                        return true;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return false;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return false,
+                }
+            }
+        });
+        let mut request = request_for(
+            system32.join("curl.exe"),
+            vec![
+                "--silent".into(),
+                "--show-error".into(),
+                "--noproxy".into(),
+                "*".into(),
+                "--connect-timeout".into(),
+                "5".into(),
+                format!("http://127.0.0.1:{port}"),
+            ],
+            FilesystemPolicy::new(vec![FilesystemGrant {
+                root: directory.path().to_path_buf(),
+                access: vec![FilesystemAccess::Read, FilesystemAccess::Write],
+            }]),
+            Some(directory.path().to_path_buf()),
+        );
+        request.policy.enforcement = EnforcementRequirement::BestEffort;
+        request.policy.limits.timeout_ms = 20_000;
+        let output = execute(&request, b"").await;
+        let reached = server.join().expect("loopback server");
+        match output {
+            Ok(output) if reached && output.stdout == b"rooagi" => return,
+            Ok(output) => failures.push(format!(
+                "attempt {attempt}: reached={reached}, enforcement={:?}, stdout={}, stderr={}",
+                output.enforcement,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Err(error) => failures.push(format!(
+                "attempt {attempt}: reached={reached}, error={error:?}"
+            )),
+        }
+    }
+    panic!(
+        "the child did not reach the host loopback server:\n{}",
+        failures.join("\n")
+    );
+}

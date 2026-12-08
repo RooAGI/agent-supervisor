@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     use agent_supervisor::service::{create_credentials_dir, read_token_file, SupervisorService};
@@ -150,12 +150,21 @@ async fn main() -> std::io::Result<()> {
         tui_token,
     )?
     .with_state_dir(&state_dir);
-    service
-        .serve_unix_with_ready(socket, ready_file.as_deref())
-        .await
+    #[cfg(unix)]
+    {
+        service
+            .serve_unix_with_ready(socket, ready_file.as_deref())
+            .await
+    }
+    #[cfg(windows)]
+    {
+        service
+            .serve_windows_pipe_with_ready(socket.as_os_str(), ready_file.as_deref())
+            .await
+    }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn service_request(
     socket_path: std::path::PathBuf,
     role: &str,
@@ -163,8 +172,12 @@ async fn service_request(
     request: serde_json::Value,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let stream = tokio::net::UnixStream::connect(socket_path).await?;
-    let (reader, mut writer) = stream.into_split();
+    #[cfg(unix)]
+    let stream: Box<dyn ServiceIo> = Box::new(tokio::net::UnixStream::connect(socket_path).await?);
+    #[cfg(windows)]
+    let stream: Box<dyn ServiceIo> =
+        Box::new(tokio::net::windows::named_pipe::ClientOptions::new().open(&socket_path)?);
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     let auth = serde_json::json!({
         "type":"auth",
@@ -216,8 +229,11 @@ async fn service_request(
     Ok(())
 }
 
-#[cfg(not(unix))]
+trait ServiceIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> ServiceIo for T {}
+
+#[cfg(not(any(unix, windows)))]
 fn main() {
-    eprintln!("agent-supervisor-service currently supports Unix sockets only");
+    eprintln!("agent-supervisor-service requires Unix or Windows");
     std::process::exit(2);
 }

@@ -13,11 +13,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -171,6 +172,7 @@ pub struct ServiceInstanceLock {
 /// Acquire the one-service-per-state-directory lock. The directory must be
 /// owned by the current user, or be a sticky shared system directory such as
 /// `/tmp`; group-writable non-sticky directories are rejected.
+#[cfg(unix)]
 pub fn acquire_instance_lock(state_dir: impl AsRef<Path>) -> io::Result<ServiceInstanceLock> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let state_dir = state_dir.as_ref();
@@ -220,6 +222,49 @@ pub fn acquire_instance_lock(state_dir: impl AsRef<Path>) -> io::Result<ServiceI
             "another Supervisor service owns this state directory",
         ));
     }
+    Ok(ServiceInstanceLock { _file: file })
+}
+
+#[cfg(windows)]
+pub fn acquire_instance_lock(state_dir: impl AsRef<Path>) -> io::Result<ServiceInstanceLock> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let state_dir = state_dir.as_ref();
+    std::fs::create_dir_all(state_dir)?;
+    let metadata = std::fs::symlink_metadata(state_dir)?;
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "service state directory must be a real directory",
+        ));
+    }
+    crate::windows_service::secure_path(state_dir)?;
+    let lock_path = state_dir.join(".agent-supervisor-service.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&lock_path)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "another Supervisor service owns this state directory",
+                )
+            } else {
+                error
+            }
+        })?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "service lock must be a regular file",
+        ));
+    }
+    crate::windows_service::secure_path(&lock_path)?;
     Ok(ServiceInstanceLock { _file: file })
 }
 
@@ -336,12 +381,14 @@ impl SupervisorService {
     }
 
     /// Bind a private socket and serve authenticated client connections.
+    #[cfg(unix)]
     pub async fn serve_unix(self, socket_path: impl AsRef<Path>) -> io::Result<()> {
         self.serve_unix_with_ready(socket_path, None).await
     }
 
     /// Serve the Unix socket and optionally publish a private readiness file
     /// only after bind and socket permission setup complete.
+    #[cfg(unix)]
     pub async fn serve_unix_with_ready(
         self,
         socket_path: impl AsRef<Path>,
@@ -438,8 +485,92 @@ impl SupervisorService {
         Ok(())
     }
 
-    async fn connection(&self, stream: UnixStream) -> io::Result<()> {
-        let (reader, mut writer) = stream.into_split();
+    /// Bind a Windows named pipe with a user-scoped DACL and serve authenticated clients.
+    #[cfg(windows)]
+    pub async fn serve_windows_pipe_with_ready(
+        self,
+        pipe_name: impl AsRef<std::ffi::OsStr>,
+        ready_file: Option<&Path>,
+    ) -> io::Result<()> {
+        if let Some(state_dir) = self.state_dir.as_ref() {
+            let lock = Arc::new(acquire_instance_lock(state_dir)?);
+            self.instance_lock.set(lock).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "service state directory is already initialized",
+                )
+            })?;
+            let journal_path = state_dir.join("coordinator-v1.jsonl");
+            let (store, recovery) =
+                tokio::task::spawn_blocking(move || CoordinatorStore::open(journal_path))
+                    .await
+                    .map_err(io::Error::other)?
+                    .map_err(io::Error::other)?;
+            let coordinator = CoordinatorHandle::spawn_persistent(
+                self.manager_id.clone(),
+                store,
+                recovery.clone(),
+            );
+            coordinator.wait_ready().await.map_err(|error| {
+                io::Error::other(format!(
+                    "coordinator recovery could not be durably committed: {error}"
+                ))
+            })?;
+            self.coordinator.set(coordinator).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "service coordinator was initialized before startup",
+                )
+            })?;
+            *self.recovery.lock().unwrap() = Some(recovery);
+        }
+
+        let pipe_name = pipe_name.as_ref();
+        let mut server = crate::windows_service::create_pipe_server(pipe_name, true)?;
+        let ready_identity = if let Some(path) = ready_file {
+            Some(write_ready_file(
+                path,
+                Path::new(pipe_name),
+                &self.manager_id,
+            )?)
+        } else {
+            None
+        };
+        let mut shutdown_rx = self.shutdown.subscribe();
+        loop {
+            let connected = tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() { break; }
+                    continue;
+                }
+                result = server.connect() => {
+                    result?;
+                    true
+                }
+            };
+            if !connected {
+                continue;
+            }
+            let accepted = std::mem::replace(
+                &mut server,
+                crate::windows_service::create_pipe_server(pipe_name, false)?,
+            );
+            let service = self.clone();
+            tokio::spawn(async move {
+                let _ = service.connection(accepted).await;
+            });
+        }
+        if let Some(identity) = ready_identity {
+            remove_ready_file(identity);
+        }
+        Ok(())
+    }
+
+    async fn connection<S>(&self, stream: S) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         let mut line = Vec::new();
         read_frame(&mut reader, &mut line).await?;
@@ -1036,6 +1167,7 @@ impl SupervisorService {
                             subscriptions.push(subscribe(managed, id, out_tx.clone()));
                         }
                         Err(e) => {
+                            log_line(&format!("start failed: {e}"));
                             let _ = out_tx.send(json!({"type":"error","requestId":request_id,"code":"start_failed","message":e})).await;
                         }
                     }
@@ -1354,7 +1486,9 @@ impl SupervisorService {
                 &policy,
                 metadata,
             )
-            .map_err(|e| e.to_string())?;
+            // The cause (a Windows error, a refused grant) is what tells a
+            // caller what to fix: "spawn_failed" alone does not.
+            .map_err(|e| with_sources(&e))?;
         let id = child.supervisor_id().ok_or("process was not registered")?;
         if let Err(error) = self
             .coordinator()
@@ -1425,6 +1559,10 @@ impl SupervisorService {
                                 Ok(Some(event)) => event,
                                 Ok(None) => break,
                                 Err(error) => {
+                                    log_line(&format!(
+                                        "process {id} failed: {}",
+                                        with_sources(&error)
+                                    ));
                                     let failure = json!({
                                         "type":"error",
                                         "processId":id.to_string(),
@@ -1648,7 +1786,8 @@ fn output_capability(
         })
 }
 
-#[cfg(test)]
+// Used only by the Unix tests below.
+#[cfg(all(test, unix))]
 fn output_process(registry: &mut CapabilityRegistry, token: &[u8], now: Instant) -> Option<String> {
     output_capability(registry, token, now).map(|(process_id, _)| process_id)
 }
@@ -1861,6 +2000,50 @@ async fn write_json<W: tokio::io::AsyncWrite + Unpin>(
         .await?;
     writer.write_all(b"\n").await
 }
+/// An error and each of its causes, joined by ": ".
+fn with_sources(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}
+
+/// Writes one line, with its UTC time, to the service's standard error,
+/// which the app that starts the service keeps as its log.
+fn log_line(message: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let seconds = now.as_secs();
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let mut stderr = io::stderr().lock();
+    let _ = writeln!(
+        stderr,
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z {message}",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60,
+        now.subsec_millis()
+    );
+}
+
 fn invalid_data(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
@@ -1869,6 +2052,7 @@ fn new_id() -> String {
 }
 type ReadyFileIdentity = (PathBuf, u64, u64);
 
+#[cfg(unix)]
 fn write_ready_file(path: &Path, socket: &Path, epoch: &str) -> io::Result<ReadyFileIdentity> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let mut file = std::fs::OpenOptions::new()
@@ -1895,6 +2079,7 @@ fn write_ready_file(path: &Path, socket: &Path, epoch: &str) -> io::Result<Ready
     Ok((path.to_owned(), metadata.dev(), metadata.ino()))
 }
 
+#[cfg(unix)]
 fn remove_ready_file(identity: ReadyFileIdentity) {
     use std::os::unix::fs::MetadataExt;
     let (path, dev, ino) = identity;
@@ -1904,9 +2089,50 @@ fn remove_ready_file(identity: ReadyFileIdentity) {
         }
     }
 }
+#[cfg(windows)]
+fn write_ready_file(path: &Path, pipe: &Path, epoch: &str) -> io::Result<ReadyFileIdentity> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    crate::windows_service::secure_path(path)?;
+    let content = json!({"type":"ready","epoch":epoch,"managerId":epoch,"pid":std::process::id(),"socket":pipe.to_string_lossy()});
+    file.write_all(
+        serde_json::to_string(&content)
+            .map_err(invalid_data)?
+            .as_bytes(),
+    )?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    let metadata = file.metadata()?;
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    Ok((path.to_owned(), modified, metadata.len()))
+}
+#[cfg(windows)]
+fn remove_ready_file(identity: ReadyFileIdentity) {
+    let (path, volume, index) = identity;
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        let modified = metadata
+            .modified()
+            .unwrap_or(std::time::UNIX_EPOCH)
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        if metadata.file_type().is_file() && modified == volume && metadata.len() == index {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 fn new_token() -> io::Result<Vec<u8>> {
-    let mut random = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let random = [
+        *uuid::Uuid::new_v4().as_bytes(),
+        *uuid::Uuid::new_v4().as_bytes(),
+    ]
+    .concat();
     Ok(random
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -2043,6 +2269,7 @@ fn encode_base64(input: &[u8]) -> String {
 
 /// Read one role-scoped service token. Each client receives only its role's
 /// private file; the file must be a regular mode-0600 file owned by this user.
+#[cfg(unix)]
 pub fn read_token_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path.as_ref())?;
     use std::os::unix::fs::PermissionsExt;
@@ -2072,6 +2299,27 @@ pub fn read_token_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     Ok(token.to_vec())
 }
 
+#[cfg(windows)]
+pub fn read_token_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path.as_ref())?;
+    if !metadata.file_type().is_file() || metadata.len() > 4096 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "token file must be a regular file",
+        ));
+    }
+    crate::windows_service::verify_private_file(path.as_ref())?;
+    let token = std::fs::read(path)?;
+    let token = token.strip_suffix(b"\n").unwrap_or(&token);
+    if token.len() < 32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "role token file must contain at least 32 bytes",
+        ));
+    }
+    Ok(token.to_vec())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialsPaths {
     pub view_token_file: PathBuf,
@@ -2081,6 +2329,7 @@ pub struct CredentialsPaths {
 
 /// Ask the Supervisor to issue private role-scoped credentials in a new
 /// directory. Existing directories and files are never overwritten.
+#[cfg(unix)]
 pub fn create_credentials_dir(path: impl AsRef<Path>) -> io::Result<CredentialsPaths> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = path.as_ref();
@@ -2093,12 +2342,7 @@ pub fn create_credentials_dir(path: impl AsRef<Path>) -> io::Result<CredentialsP
         let mut issued = Vec::<String>::new();
         for token_path in [&view, &control, &tui] {
             let token = loop {
-                let mut random = [0u8; 32];
-                std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-                let candidate = random
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
+                let candidate = String::from_utf8(new_token()?).expect("hex token is UTF-8");
                 if !issued.contains(&candidate) {
                     break candidate;
                 }
@@ -2129,7 +2373,99 @@ pub fn create_credentials_dir(path: impl AsRef<Path>) -> io::Result<CredentialsP
     result
 }
 
+#[cfg(windows)]
+pub fn create_credentials_dir(path: impl AsRef<Path>) -> io::Result<CredentialsPaths> {
+    let path = path.as_ref();
+    std::fs::create_dir(path)?;
+    let result = (|| {
+        crate::windows_service::secure_path(path)?;
+        let view = path.join("view.token");
+        let control = path.join("control.token");
+        let tui = path.join("tui.token");
+        for token_path in [&view, &control, &tui] {
+            let token = new_token()?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(token_path)?;
+            crate::windows_service::secure_path(token_path)?;
+            file.write_all(&token)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+        }
+        Ok(CredentialsPaths {
+            view_token_file: view,
+            control_token_file: control,
+            tui_token_file: tui,
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path.join("view.token"));
+        let _ = std::fs::remove_file(path.join("control.token"));
+        let _ = std::fs::remove_file(path.join("tui.token"));
+        let _ = std::fs::remove_dir(path);
+    }
+    result
+}
+
 #[cfg(test)]
+mod authentication_tests {
+    use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    async fn authenticate(
+        service: &SupervisorService,
+        role: &str,
+        token: &str,
+    ) -> (Value, io::Result<()>) {
+        let (client, server) = tokio::io::duplex(4096);
+        let service = service.clone();
+        let server = tokio::spawn(async move { service.connection(server).await });
+        let (read, mut write) = tokio::io::split(client);
+        write_json(
+            &mut write,
+            &json!({"type":"auth","role":role,"token":token}),
+        )
+        .await
+        .unwrap();
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        drop(reader);
+        drop(write);
+        (serde_json::from_str(&line).unwrap(), server.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_stale_control_token_is_rejected_without_echoing_it_or_disabling_the_service() {
+        let service = SupervisorService::new(
+            Arc::new(Supervisor::new()),
+            "v".repeat(32),
+            "current-control-token-0123456789abcdef",
+            "t".repeat(32),
+        )
+        .unwrap();
+
+        let stale_token = "stale-control-token-0123456789abcdef";
+        let (rejected, result) = authenticate(&service, "control", stale_token).await;
+        assert_eq!(rejected["type"], "error");
+        assert_eq!(rejected["code"], "unauthorized");
+        assert_eq!(rejected["message"], "authentication failed");
+        assert!(!rejected.to_string().contains(stale_token));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+
+        let (accepted, _) = authenticate(
+            &service,
+            "control",
+            "current-control-token-0123456789abcdef",
+        )
+        .await;
+        assert_eq!(accepted["type"], "ready");
+        assert_eq!(accepted["role"], "control");
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;

@@ -183,8 +183,12 @@ agent-supervisor-service --shutdown --socket "$XDG_RUNTIME_DIR/agent-supervisor.
 `--state-dir` defaults to the socket's parent when omitted. Closing a desktop,
 TUI, or observer connection does not stop work. Explicit owner shutdown stops
 accepting new clients, awaits the Supervisor's process cleanup, closes active
-sessions, removes the socket, and removes the readiness file created by that
-instance. The service binary currently supports Unix sockets on Unix systems.
+sessions, releases its local endpoint, and removes the readiness file created by that
+instance. The service binary uses a private Unix socket on macOS/Linux and a
+protected per-user Windows named pipe on Windows. The Windows pipe rejects
+remote clients; credentials and state use protected DACLs for the owner,
+LocalSystem, and administrators. `--socket` accepts the named-pipe path on
+Windows, so existing Node clients can use the same configuration field.
 It can be run under a user service manager such as systemd or launchd with
 restart-on-failure enabled; that restarts the service process, but only the
 separate versioned store/reconciliation path may restore safe coordinator

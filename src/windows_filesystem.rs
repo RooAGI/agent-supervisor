@@ -9,9 +9,10 @@
 
 use crate::environment::EnvironmentPolicy;
 use crate::filesystem::{FilesystemAccess, FilesystemPolicy};
-use crate::policy::NetworkMode;
+use crate::policy::{EnforcementRequirement, NetworkMode};
 use crate::process_control::ProcessContainer;
 use crate::supervisor::ChildStatus;
+use std::borrow::Cow;
 use std::ffi::{c_void, OsStr, OsString};
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -19,7 +20,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use windows_sys::core::PCWSTR;
@@ -35,9 +36,13 @@ use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, GetLengthSid, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorLength, DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    AddMandatoryAce, CreateRestrictedToken, DeriveCapabilitySidsFromName, FreeSid, GetLengthSid,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetSecurityDescriptorSacl,
+    InitializeAcl, SetTokenInformation, TokenIntegrityLevel, ACL, ACL_REVISION,
+    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE,
+    LABEL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFullPathNameW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_TRAVERSE,
@@ -45,11 +50,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, ReleaseMutex, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+    CreateMutexW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken,
+    ReleaseMutex, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
 #[link(name = "kernel32")]
@@ -58,6 +64,10 @@ unsafe extern "system" {
 }
 
 static NEXT_PROFILE: AtomicU64 = AtomicU64::new(1);
+/// Set once Windows refuses this process a loopback exemption: only an
+/// administrator may change the list, and that does not change while the
+/// process runs.
+static LOOPBACK_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// A child launched with native AppContainer capabilities and asynchronous
 /// parent-side pipe handles.
@@ -74,6 +84,8 @@ pub(crate) struct WindowsChild {
 unsafe impl Send for WindowsChild {}
 
 impl WindowsChild {
+    // The parts of one validated request.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn(
         executable: &Path,
         args: &[String],
@@ -81,9 +93,11 @@ impl WindowsChild {
         environment: &EnvironmentPolicy,
         policy: &FilesystemPolicy,
         network: NetworkMode,
+        enforcement: EnforcementRequirement,
         container: &ProcessContainer,
     ) -> io::Result<Self> {
-        let sandbox = WindowsSandbox::prepare(policy, network)?;
+        let sandbox = WindowsSandbox::prepare(policy, network, enforcement)?;
+        let environment = app_container_environment(environment);
         let (stdin_child, stdin_parent) = pipe()?;
         let (stdout_parent, stdout_child) = pipe()?;
         let (stderr_parent, stderr_child) = pipe()?;
@@ -106,16 +120,30 @@ impl WindowsChild {
         startup.StartupInfo.hStdOutput = stdout_child;
         startup.StartupInfo.hStdError = stderr_child;
 
-        let mut attributes = AttributeList::new()?;
-        let network_capabilities = CapabilitySids::for_network(network)?;
-        let mut capabilities = SECURITY_CAPABILITIES {
-            AppContainerSid: sandbox.sid,
-            Capabilities: network_capabilities.entries.as_ptr() as *mut SID_AND_ATTRIBUTES,
-            CapabilityCount: network_capabilities.entries.len() as u32,
-            Reserved: 0,
+        // An AppContainer is named in the start-up attributes; a
+        // write-restricted token is the token the child is created with.
+        let network_capabilities = match sandbox.confinement {
+            Confinement::AppContainer { .. } => Some(CapabilitySids::for_network(network)?),
+            Confinement::LowIntegrity(_) => None,
         };
-        attributes.set_security_capabilities(&mut capabilities)?;
-        startup.lpAttributeList = attributes.list;
+        let mut capabilities =
+            network_capabilities
+                .as_ref()
+                .map(|network_capabilities| SECURITY_CAPABILITIES {
+                    AppContainerSid: sandbox.sid,
+                    Capabilities: network_capabilities.entries.as_ptr() as *mut SID_AND_ATTRIBUTES,
+                    CapabilityCount: network_capabilities.entries.len() as u32,
+                    Reserved: 0,
+                });
+        let mut attributes = None;
+        if let Some(capabilities) = capabilities.as_mut() {
+            let mut list = AttributeList::new()?;
+            list.set_security_capabilities(capabilities)?;
+            startup.lpAttributeList = list.list;
+            attributes = Some(list);
+        } else {
+            startup.StartupInfo.cb = size_of::<STARTUPINFOW>() as u32;
+        }
 
         let executable = create_process_path(executable);
         let application = wide_path(&executable)?;
@@ -124,26 +152,54 @@ impl WindowsChild {
         // current directory. This also avoids passing Windows extended paths
         // (`\\?\...`), which CreateProcessW rejects as its current directory.
         let current_directory = cwd.map(wide_path).transpose()?;
-        let mut environment_block = environment_block(environment, cwd)?;
+        let mut environment_block = environment_block(&environment, cwd)?;
         let mut process_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+        // The Supervisor service has no console, so Windows would open a
+        // window for each console child; its output goes to pipes instead.
+        let flags = CREATE_SUSPENDED
+            | CREATE_NO_WINDOW
+            | CREATE_UNICODE_ENVIRONMENT
+            | if attributes.is_some() {
+                EXTENDED_STARTUPINFO_PRESENT
+            } else {
+                0
+            };
+        let directory = current_directory
+            .as_ref()
+            .map_or(null(), |value| value.as_ptr());
+        let startup_info = (&startup as *const STARTUPINFOEXW).cast::<STARTUPINFOW>();
         let created = unsafe {
-            CreateProcessW(
-                application.as_ptr(),
-                command_line.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                flags,
-                environment_block.as_mut_ptr().cast::<c_void>(),
-                current_directory
-                    .as_ref()
-                    .map_or(null(), |value| value.as_ptr()),
-                (&startup as *const STARTUPINFOEXW)
-                    .cast::<windows_sys::Win32::System::Threading::STARTUPINFOW>(),
-                &mut process_info,
-            )
+            match &sandbox.confinement {
+                Confinement::AppContainer { .. } => CreateProcessW(
+                    application.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    environment_block.as_mut_ptr().cast::<c_void>(),
+                    directory,
+                    startup_info,
+                    &mut process_info,
+                ),
+                // A restricted copy of the caller's own token needs no
+                // privilege to start a process with.
+                Confinement::LowIntegrity(token) => CreateProcessAsUserW(
+                    token.token,
+                    application.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    environment_block.as_mut_ptr().cast::<c_void>(),
+                    directory,
+                    startup_info,
+                    &mut process_info,
+                ),
+            }
         };
+        drop(attributes);
         unsafe {
             CloseHandle(stdin_child);
             CloseHandle(stdout_child);
@@ -173,6 +229,12 @@ impl WindowsChild {
             stderr: Some(file_from_handle(stderr_parent)),
             _sandbox: sandbox,
         })
+    }
+
+    /// Whether the child's reads are confined to its grants: in an
+    /// AppContainer they are; at low integrity only its writes are.
+    pub(crate) fn confines_reads(&self) -> bool {
+        matches!(self._sandbox.confinement, Confinement::AppContainer { .. })
     }
 
     pub(crate) fn take_stdin(&mut self) -> Option<Box<dyn AsyncWrite + Unpin + Send>> {
@@ -356,6 +418,27 @@ fn quote_argument(value: &OsStr) -> String {
     output
 }
 
+/// The environment for an AppContainer child. CreateProcessW starts one only
+/// when its environment has LOCALAPPDATA, under which Windows puts the
+/// container's own folders; without it the start fails with
+/// ERROR_ENVVAR_NOT_FOUND (203). A policy that names no LOCALAPPDATA gets the
+/// Supervisor's own.
+fn app_container_environment(policy: &EnvironmentPolicy) -> Cow<'_, EnvironmentPolicy> {
+    let named = policy
+        .variables
+        .keys()
+        .chain(policy.inherit.iter())
+        .any(|name| name.eq_ignore_ascii_case("LOCALAPPDATA"));
+    match std::env::var("LOCALAPPDATA") {
+        Ok(value) if !named => {
+            let mut policy = policy.clone();
+            policy.variables.insert("LOCALAPPDATA".to_owned(), value);
+            Cow::Owned(policy)
+        }
+        _ => Cow::Borrowed(policy),
+    }
+}
+
 fn environment_block(
     policy: &EnvironmentPolicy,
     working_directory: Option<&Path>,
@@ -470,6 +553,25 @@ mod environment_block_tests {
             create_process_path(Path::new(r"\\?\UNC\server\share\tool.exe")),
             PathBuf::from(r"\\server\share\tool.exe")
         );
+    }
+
+    #[test]
+    fn app_container_environment_names_local_app_data() {
+        let local = std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA");
+        let bare = EnvironmentPolicy::default();
+        assert_eq!(
+            app_container_environment(&bare)
+                .variables
+                .get("LOCALAPPDATA"),
+            Some(&local)
+        );
+        let mut named = EnvironmentPolicy::default();
+        named
+            .variables
+            .insert("LocalAppData".to_owned(), r"D:\Profile".to_owned());
+        let kept = app_container_environment(&named);
+        assert!(matches!(kept, Cow::Borrowed(_)));
+        assert_eq!(kept.variables.len(), 1);
     }
 
     #[test]
@@ -695,55 +797,328 @@ impl Drop for AttributeList {
     }
 }
 
+/// The sandbox of one filesystem-isolated child.
 struct WindowsSandbox {
+    /// The AppContainer's SID, which the policy's folder grants name; null
+    /// for a low-integrity child.
     sid: PSID,
-    profile_name: Vec<u16>,
+    confinement: Confinement,
     grants: Vec<DaclGrant>,
-    _loopback: Option<LoopbackExemption>,
+    /// The writable roots of a low-integrity child, labelled low for it.
+    labels: Vec<LowLabel>,
+}
+
+/// How a child is confined.
+enum Confinement {
+    /// Reads and writes only where granted; networking by capability, and the
+    /// host's loopback only through an exemption.
+    AppContainer {
+        profile_name: Vec<u16>,
+        loopback: Option<LoopbackExemption>,
+    },
+    /// A low-integrity token. Windows denies it every write to an object of
+    /// a higher integrity level, which every file is unless labelled
+    /// otherwise, and the policy's writable roots are labelled low for it.
+    /// What it creates is low too, so its own pipes and subprocesses work.
+    /// Reads and networking, the host's loopback included, are the caller's:
+    /// Windows isolates only AppContainers from loopback.
+    LowIntegrity(LowIntegrityToken),
 }
 
 impl WindowsSandbox {
-    fn prepare(policy: &FilesystemPolicy, network: NetworkMode) -> io::Result<Self> {
+    fn prepare(
+        policy: &FilesystemPolicy,
+        network: NetworkMode,
+        enforcement: EnforcementRequirement,
+    ) -> io::Result<Self> {
         let id = NEXT_PROFILE.fetch_add(1, Ordering::Relaxed);
         let name = format!("agent-supervisor-{}-{}", std::process::id(), id);
-        let profile_name = wide_string(&name)?;
-        let sid = create_profile(&profile_name)?;
-        let loopback = if network == NetworkMode::Host {
-            match LoopbackExemption::enable(sid) {
-                Ok(value) => Some(value),
-                Err(error) => {
-                    unsafe {
-                        FreeSid(sid);
-                        delete_profile(profile_name.as_ptr());
-                    }
-                    return Err(error);
-                }
-            }
-        } else {
-            None
+        let mut sandbox = match Self::app_container(&name, network, enforcement)? {
+            Some(sandbox) => sandbox,
+            None => Self {
+                sid: null_mut(),
+                confinement: Confinement::LowIntegrity(LowIntegrityToken::create()?),
+                grants: Vec::new(),
+                labels: Vec::new(),
+            },
         };
-        let mut grants = Vec::new();
+        // On failure the sandbox is dropped, which restores what was changed.
         for grant in &policy.grants {
-            match DaclGrant::apply(&grant.root, grant.access.as_slice(), sid) {
-                Ok(grant) => grants.push(grant),
-                Err(error) => {
-                    grants.clear();
-                    drop(loopback);
-                    unsafe {
-                        FreeSid(sid);
-                        delete_profile(profile_name.as_ptr());
+            match sandbox.confinement {
+                Confinement::AppContainer { .. } => {
+                    let applied =
+                        DaclGrant::apply(&grant.root, grant.access.as_slice(), sandbox.sid)?;
+                    sandbox.grants.push(applied);
+                }
+                // A read needs no grant: the child reads as the caller.
+                Confinement::LowIntegrity(_) => {
+                    if grant.access.iter().any(|access| {
+                        matches!(access, FilesystemAccess::Write | FilesystemAccess::Append)
+                    }) {
+                        let label = LowLabel::apply(&grant.root)?;
+                        sandbox.labels.push(label);
                     }
-                    return Err(error);
                 }
             }
         }
-        Ok(Self {
+        Ok(sandbox)
+    }
+
+    /// An AppContainer for the child. Host networking needs it exempted from
+    /// loopback isolation, which only an administrator may do: when Windows
+    /// refuses and enforcement is best effort, None, and the child runs at
+    /// low integrity instead, so it keeps the host's loopback services (a
+    /// database, a dev server) at the cost of read confinement.
+    fn app_container(
+        name: &str,
+        network: NetworkMode,
+        enforcement: EnforcementRequirement,
+    ) -> io::Result<Option<Self>> {
+        let host = network == NetworkMode::Host;
+        let best_effort = enforcement == EnforcementRequirement::BestEffort;
+        if host && best_effort && LOOPBACK_REFUSED.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let profile_name = wide_string(name)?;
+        let sid = create_profile(&profile_name)?;
+        let mut sandbox = Self {
             sid,
-            profile_name,
-            grants,
-            _loopback: loopback,
+            confinement: Confinement::AppContainer {
+                profile_name,
+                loopback: None,
+            },
+            grants: Vec::new(),
+            labels: Vec::new(),
+        };
+        if host {
+            match LoopbackExemption::enable(sid) {
+                Ok(exemption) => {
+                    if let Confinement::AppContainer { loopback, .. } = &mut sandbox.confinement {
+                        *loopback = Some(exemption);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied && best_effort => {
+                    LOOPBACK_REFUSED.store(true, Ordering::Relaxed);
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(sandbox))
+    }
+}
+
+/// A primary token for a low-integrity child: the caller's own, with every
+/// privilege dropped but traversal, at low integrity.
+struct LowIntegrityToken {
+    token: HANDLE,
+}
+
+// The token is a kernel handle.
+unsafe impl Send for LowIntegrityToken {}
+
+impl LowIntegrityToken {
+    fn create() -> io::Result<Self> {
+        let mut process_token = null_mut();
+        if unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+                &mut process_token,
+            )
+        } == 0
+        {
+            return Err(with_context("OpenProcessToken", io::Error::last_os_error()));
+        }
+        let mut token = null_mut();
+        let created = unsafe {
+            CreateRestrictedToken(
+                process_token,
+                DISABLE_MAX_PRIVILEGE,
+                0,
+                null(),
+                0,
+                null(),
+                0,
+                null(),
+                &mut token,
+            )
+        };
+        let error = io::Error::last_os_error();
+        close_handle(process_token);
+        if created == 0 {
+            return Err(with_context("CreateRestrictedToken", error));
+        }
+        // Closed on any failure below.
+        let token = Self { token };
+        let mut low = LOW_INTEGRITY_SID;
+        let mut label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: low.as_mut_ptr() as PSID,
+                Attributes: SE_GROUP_INTEGRITY,
+            },
+        };
+        if unsafe {
+            SetTokenInformation(
+                token.token,
+                TokenIntegrityLevel,
+                (&mut label as *mut TOKEN_MANDATORY_LABEL).cast::<c_void>(),
+                (size_of::<TOKEN_MANDATORY_LABEL>() + size_of_val(&low)) as u32,
+            )
+        } == 0
+        {
+            return Err(with_context(
+                "low integrity level",
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(token)
+    }
+}
+
+impl Drop for LowIntegrityToken {
+    fn drop(&mut self) {
+        close_handle(self.token);
+    }
+}
+
+/// S-1-16-4096, the low mandatory level, as its SID structure.
+const LOW_INTEGRITY_SID: [u32; 3] = [
+    u32::from_le_bytes([1, 1, 0, 0]),
+    u32::from_le_bytes([0, 0, 0, 16]),
+    4096,
+];
+
+/// `SE_GROUP_INTEGRITY`: the group is the token's integrity level.
+const SE_GROUP_INTEGRITY: u32 = 0x20;
+
+/// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`: lower levels may not write.
+const NO_WRITE_UP: u32 = 0x1;
+
+/// A low mandatory label on a writable root, inherited by what is in it, so
+/// a low-integrity child may write there. Dropping it restores the labels of
+/// the root and its contents.
+struct LowLabel {
+    path: PathBuf,
+    original_descriptor: Vec<u8>,
+}
+
+impl LowLabel {
+    fn apply(path: &Path) -> io::Result<Self> {
+        let path_w = wide_path(path)?;
+        let mut descriptor = null_mut();
+        let mut sacl = null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sacl,
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let length = unsafe { GetSecurityDescriptorLength(descriptor) } as usize;
+        let original_descriptor =
+            unsafe { std::slice::from_raw_parts(descriptor.cast::<u8>(), length) }.to_vec();
+        unsafe { LocalFree(descriptor as isize) };
+
+        let mut low = LOW_INTEGRITY_SID;
+        let mut label = mandatory_label(Some(low.as_mut_ptr() as PSID))?;
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                label.as_mut_ptr().cast::<ACL>(),
+            )
+        };
+        if status != 0 {
+            return Err(with_context(
+                "low integrity label",
+                io::Error::from_raw_os_error(status as i32),
+            ));
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            original_descriptor,
         })
     }
+}
+
+impl Drop for LowLabel {
+    fn drop(&mut self) {
+        let Ok(path) = wide_path(&self.path) else {
+            return;
+        };
+        let mut sacl = null_mut();
+        let mut present = 0;
+        let mut defaulted = 0;
+        let descriptor = self.original_descriptor.as_mut_ptr().cast::<c_void>();
+        if unsafe { GetSecurityDescriptorSacl(descriptor, &mut present, &mut sacl, &mut defaulted) }
+            == 0
+        {
+            return;
+        }
+        // Without a label of its own the root was at the default (medium)
+        // level: an empty label list restores that.
+        let Ok(mut empty) = mandatory_label(None) else {
+            return;
+        };
+        let sacl = if present != 0 && !sacl.is_null() {
+            sacl
+        } else {
+            empty.as_mut_ptr().cast::<ACL>()
+        };
+        unsafe {
+            TreeResetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                sacl,
+                0,
+                None,
+                0,
+                null(),
+            );
+        }
+    }
+}
+
+/// A label ACL: one inherited no-write-up label at `level`, or none.
+fn mandatory_label(level: Option<PSID>) -> io::Result<Vec<u32>> {
+    // ACL header, ACE header and mask, the SID: well under 64 bytes.
+    let mut acl = vec![0u32; 16];
+    let length = (acl.len() * size_of::<u32>()) as u32;
+    if unsafe { InitializeAcl(acl.as_mut_ptr().cast::<ACL>(), length, ACL_REVISION) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if let Some(level) = level {
+        if unsafe {
+            AddMandatoryAce(
+                acl.as_mut_ptr().cast::<ACL>(),
+                ACL_REVISION,
+                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                NO_WRITE_UP,
+                level,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(acl)
 }
 
 /// A scoped Windows AppContainer loopback exemption.
@@ -908,14 +1283,25 @@ unsafe fn sid_equal(left: PSID, right: PSID) -> bool {
 
 impl Drop for WindowsSandbox {
     fn drop(&mut self) {
-        // Restore DACLs before deleting the profile. Failure is intentionally
-        // not propagated from Drop; the operation is still observable in the
-        // process lifecycle logs by the caller that owns the execution.
+        // Restore DACLs and labels before releasing the SID grants name.
+        // Failure is intentionally not propagated from Drop; the operation is
+        // still observable in the process lifecycle logs by the caller that
+        // owns the execution.
         self.grants.clear();
-        unsafe {
-            FreeSid(self.sid);
-            delete_profile(self.profile_name.as_ptr());
+        self.labels.clear();
+        if let Confinement::AppContainer {
+            profile_name,
+            loopback,
+        } = &mut self.confinement
+        {
+            // The exemption names the SID: remove it before the SID is freed.
+            drop(loopback.take());
+            unsafe {
+                FreeSid(self.sid);
+                delete_profile(profile_name.as_ptr());
+            }
         }
+        // A low-integrity token closes itself.
     }
 }
 

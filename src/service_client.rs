@@ -13,13 +13,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::{
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-        UnixStream,
-    },
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf,
+    WriteHalf,
 };
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::ClientOptions;
+#[cfg(unix)]
+use tokio::net::UnixStream;
+
+trait ServiceIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ServiceIo for T {}
 
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
@@ -291,12 +295,12 @@ pub struct ServiceProcessEvent {
 }
 
 struct Connection {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: BufReader<ReadHalf<Box<dyn ServiceIo>>>,
+    writer: WriteHalf<Box<dyn ServiceIo>>,
 }
 
 impl SupervisorServiceClient {
-    /// Authenticate to the Unix service with one scoped role token.
+    /// Authenticate to the local service with one scoped role token.
     pub async fn connect(
         socket_path: impl AsRef<Path>,
         token: impl Into<String>,
@@ -334,6 +338,24 @@ impl SupervisorServiceClient {
             ));
         }
         let token = std::fs::read_to_string(path)?.trim().to_owned();
+        Self::connect(socket_path, token, role).await
+    }
+
+    /// Windows counterpart which validates the token file's protected DACL.
+    #[cfg(windows)]
+    pub async fn connect_from_token_file(
+        socket_path: impl AsRef<Path>,
+        token_path: impl AsRef<Path>,
+        role: ServiceRole,
+    ) -> Result<Self, ServiceClientError> {
+        crate::windows_service::verify_private_file(token_path.as_ref())?;
+        let metadata = std::fs::symlink_metadata(token_path.as_ref())?;
+        if !metadata.file_type().is_file() || metadata.len() > 4096 {
+            return Err(ServiceClientError::Unexpected(
+                "role token file must be a regular file".into(),
+            ));
+        }
+        let token = std::fs::read_to_string(token_path)?.trim().to_owned();
         Self::connect(socket_path, token, role).await
     }
 
@@ -750,8 +772,17 @@ impl SupervisorServiceClient {
         if self.token.len() < 32 {
             return Err(ServiceClientError::Unauthorized(self.role.as_str().into()));
         }
-        let stream = UnixStream::connect(&self.socket_path).await?;
-        let (read, mut writer) = stream.into_split();
+        let stream: Box<dyn ServiceIo> = {
+            #[cfg(unix)]
+            {
+                Box::new(UnixStream::connect(&self.socket_path).await?)
+            }
+            #[cfg(windows)]
+            {
+                Box::new(ClientOptions::new().open(&self.socket_path)?)
+            }
+        };
+        let (read, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(read);
         write_json(
             &mut writer,
