@@ -1827,9 +1827,17 @@ fn spawn_windows_internal(
             .as_ref()
             .expect("validated filesystem policy"),
         request.policy.network,
+        request.policy.enforcement,
         &container,
     )
     .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
+    // A low-integrity token (host networking without an administrator's
+    // loopback exemption) confines writes only.
+    let enforcement = if child.confines_reads() {
+        enforcement
+    } else {
+        Enforcement::Degraded
+    };
     let process_id = Some(child.pid);
     container
         .set_process_id(process_id)
@@ -1991,9 +1999,17 @@ fn spawn_windows_group_child(
             .as_ref()
             .expect("validated filesystem policy"),
         request.policy.network,
+        request.policy.enforcement,
         &container,
     )
     .map_err(|error| SandboxError::spawn(error).with_executable(identity.clone()))?;
+    // A low-integrity token (host networking without an administrator's
+    // loopback exemption) confines writes only.
+    let enforcement = if child.confines_reads() {
+        enforcement
+    } else {
+        Enforcement::Degraded
+    };
     let process_id = Some(child.pid);
     container
         .set_process_id(process_id)

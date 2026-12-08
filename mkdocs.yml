@@ -55,6 +55,7 @@ nav:
       - MCP servers: mcp.md
       - Process groups and resources: process-groups.md
       - Filesystem and network: network-host-mode.md
+      - Windows sandbox: windows-sandbox.md
       - WebAssembly runner: wasm-backend.md
       - OpenShell developer adapter: openshell.md
   - API reference:

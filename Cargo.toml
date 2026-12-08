@@ -33,6 +33,8 @@ landlock = "0.4.7"
 seccompiler = "0.5"
 
 [target.'cfg(windows)'.dependencies]
+# For the code copied from Codex's Windows sandbox (src/codex_windows_sandbox).
+anyhow = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -43,6 +45,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_System_Pipes",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 

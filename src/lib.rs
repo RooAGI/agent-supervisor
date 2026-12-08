@@ -23,16 +23,20 @@ mod probes;
 mod process_control;
 mod pty;
 mod runner;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod service;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod service_client;
 mod supervisor;
 pub mod tui;
 #[cfg(feature = "wasm")]
 mod wasm;
 #[cfg(windows)]
+mod codex_windows_sandbox;
+#[cfg(windows)]
 mod windows_filesystem;
+#[cfg(windows)]
+mod windows_service;
 
 pub use agent_run::{AgentRun, AgentRunPolicy};
 pub use environment::{apply_environment_policy, validate_environment_policy, EnvironmentPolicy};

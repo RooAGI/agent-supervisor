@@ -14,8 +14,14 @@ export class SupervisorClient extends EventEmitter {
     if (token === undefined) {
       if (!tokenPath) throw new Error('tokenPath or an issued capability token is required')
       const tokenStat = lstatSync(tokenPath)
-      if (!tokenStat.isFile() || (tokenStat.mode & 0o077) !== 0 || (process.getuid && tokenStat.uid !== process.getuid())) {
-        throw new Error('Supervisor token file must be a regular mode-0600 file owned by the current user')
+      // POSIX exposes mode bits and uid. Windows access is controlled by the
+      // token file's DACL, which the service creates with owner-only access.
+      if (
+        !tokenStat.isFile() ||
+        (process.platform !== 'win32' &&
+          ((tokenStat.mode & 0o077) !== 0 || (process.getuid && tokenStat.uid !== process.getuid())))
+      ) {
+        throw new Error('Supervisor token file must be a private regular file owned by the current user')
       }
       const chunks = []
       for await (const chunk of createReadStream(tokenPath)) chunks.push(chunk)
