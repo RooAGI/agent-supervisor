@@ -63,6 +63,7 @@ nav:
       - Python API: python-api.md
   - Releases:
       - How to release: releases/index.md
+      - 0.4.0: releases/0.4.0.md
       - 0.3.6: releases/0.3.6.md
       - 0.3.5: releases/0.3.5.md
       - 0.3.4: releases/0.3.4.md
