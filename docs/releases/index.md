@@ -11,8 +11,8 @@ A version is released by pushing its tag.
 2. Tag the merge commit on `main` and push the tag:
 
    ```sh
-   git tag -a v0.3.6 -m "Agent Supervisor v0.3.6" <merge-commit>
-   git push origin v0.3.6
+   git tag -a v0.4.0 -m "Agent Supervisor v0.4.0" <merge-commit>
+   git push origin v0.4.0
    ```
 
 The tag starts the Release workflow (`.github/workflows/publish-python.yml`):

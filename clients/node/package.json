@@ -1,6 +1,6 @@
 {
   "name": "@rooagi/agent-supervisor",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "description": "Embedded and service-based process supervision for Node.js agent applications.",
   "license": "Apache-2.0",
   "repository": {
@@ -97,10 +97,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@rooagi/agent-supervisor-darwin-arm64": "0.3.6",
-    "@rooagi/agent-supervisor-darwin-x64": "0.3.6",
-    "@rooagi/agent-supervisor-linux-arm64-gnu": "0.3.6",
-    "@rooagi/agent-supervisor-linux-x64-gnu": "0.3.6",
-    "@rooagi/agent-supervisor-win32-x64-msvc": "0.3.6"
+    "@rooagi/agent-supervisor-darwin-arm64": "0.4.0",
+    "@rooagi/agent-supervisor-darwin-x64": "0.4.0",
+    "@rooagi/agent-supervisor-linux-arm64-gnu": "0.4.0",
+    "@rooagi/agent-supervisor-linux-x64-gnu": "0.4.0",
+    "@rooagi/agent-supervisor-win32-x64-msvc": "0.4.0"
   }
 }
