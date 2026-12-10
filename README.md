@@ -291,8 +291,9 @@ In embedded mode, processes belong to your application and stop when it does.
 `agent-supervisor-service` is a separate process that owns them instead, so a
 desktop app or agent host can restart or disconnect and reattach to processes
 that are still running. Clients authenticate with role tokens over a Unix
-socket. The service is available on Linux and macOS; on Windows use embedded
-mode.
+socket on Linux and macOS, and through a protected per-user named pipe on
+Windows. On Windows, pass the named-pipe path to `--socket`; credentials and
+state are protected with Windows ACLs.
 
 **1. Build it and create credentials** (once):
 
@@ -392,7 +393,7 @@ same dashboard with `start_tui()`. See the
 | `network="disabled"` | ✓ | ✓ | ✓, with a filesystem policy |
 | `network="loopback"` | ✓, private network namespace | ✓ ¹ | Not supported |
 | Interactive terminals (PTY) | ✓ | ✓ | ConPTY |
-| Service mode | ✓ | ✓ | Embedded mode only |
+| Service mode | ✓ | ✓ | ✓ |
 
 ¹ On macOS a tool that listens on every interface (`0.0.0.0`) in loopback mode
 can still accept connections from other machines; listen on `127.0.0.1`.
