@@ -26,6 +26,7 @@ function stage(artifactsDir, outDir) {
     mkdirSync(dir, { recursive: true })
     copyFileSync(join(artifactsDir, key, BINARY), join(dir, BINARY))
     copyFileSync(join(packageDir, 'LICENSE'), join(dir, 'LICENSE'))
+    copyFileSync(join(packageDir, 'NOTICE'), join(dir, 'NOTICE'))
     const platformManifest = {
       name: platformPackageName(key),
       version: manifest.version,
@@ -36,7 +37,7 @@ function stage(artifactsDir, outDir) {
       cpu: [cpu],
       ...(libc ? { libc: [libc] } : {}),
       main: BINARY,
-      files: [BINARY, 'LICENSE'],
+      files: [BINARY, 'LICENSE', 'NOTICE'],
       publishConfig: { access: 'public' }
     }
     writeFileSync(join(dir, 'package.json'), `${JSON.stringify(platformManifest, null, 2)}\n`)
