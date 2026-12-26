@@ -439,12 +439,14 @@ Releases are published by pushing a version tag; see
 
 ## License and credit
 
-[Apache-2.0](LICENSE). You may use, change and sell software that includes Agent Supervisor.
-If you give others a copy of it, changed or not, the license requires you to include
-the [LICENSE](LICENSE), keep the copyright notices, and pass on the credit in
-[NOTICE](NOTICE), for example on your app's page of open-source licenses.
+**Please credit RooAGI when you use Agent Supervisor**, also in an online service or inside your
+company. You can copy this line:
 
-If you use it in a service or inside your company, we would appreciate a mention, but
-it is not required:
+```md
+Powered by [Agent Supervisor](https://github.com/RooAGI/agent-supervisor) from [RooAGI](https://www.rooagi.com)
+```
 
-> Uses [Agent Supervisor](https://github.com/RooAGI/agent-supervisor) by [RooAGI](https://www.rooagi.com)
+Agent Supervisor is open source under [Apache-2.0](LICENSE): you may use, change and sell software
+that includes it. If you give others a copy, changed or not, credit is required: include
+the [LICENSE](LICENSE), keep the copyright notices, and pass on the [NOTICE](NOTICE), for
+example on your app's page of open-source licenses.

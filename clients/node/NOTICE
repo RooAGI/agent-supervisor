@@ -1,6 +1,13 @@
 RooAGI Agent Supervisor
 Copyright 2026 RooAGI Corporation
 
-This product includes Agent Supervisor, developed by RooAGI
+This product includes Agent Supervisor, developed by RooAGI Corporation
 (https://www.rooagi.com).
 https://github.com/RooAGI/agent-supervisor
+
+Please credit RooAGI where your users can see it, also if you use Agent Supervisor
+in an online service or inside your company. For example:
+
+    Powered by Agent Supervisor from RooAGI (https://github.com/RooAGI/agent-supervisor)
+
+This is a request, and does not change the terms of the license.
