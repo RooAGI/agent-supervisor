@@ -437,6 +437,14 @@ cross-compiling doesn't replace native Linux, macOS, and Windows runs. See
 Releases are published by pushing a version tag; see
 [how to release](https://rooagi.github.io/agent-supervisor/releases/).
 
-## License
+## License and credit
 
-[Apache License 2.0](LICENSE).
+[Apache-2.0](LICENSE). You may use, change and sell software that includes Agent Supervisor.
+If you give others a copy of it, changed or not, the license requires you to include
+the [LICENSE](LICENSE), keep the copyright notices, and pass on the credit in
+[NOTICE](NOTICE), for example on your app's page of open-source licenses.
+
+If you use it in a service or inside your company, we would appreciate a mention, but
+it is not required:
+
+> Uses [Agent Supervisor](https://github.com/RooAGI/agent-supervisor) by [RooAGI](https://www.rooagi.com)
